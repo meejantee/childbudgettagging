@@ -1,0 +1,65 @@
+import os
+import numpy as np
+from sqlalchemy.orm import joinedload
+from models import SessionLocal, BudgetItem, SemanticEmbedding
+from pipeline import model # Reuse the loaded model
+
+def search_budget_items(query: str, top_k: int = 5):
+    """
+    Embeds the user query and searches the database for the most semantically similar budget items
+    using pgvector's cosine distance operator (<=>).
+    """
+    print(f"Searching for: '{query}'")
+    db = SessionLocal()
+
+    # 1. Embed the query
+    query_vector = model.encode(query).tolist()
+
+    # 2. Retrieve top K items using pgvector cosine distance order
+    # Note: pgvector <=> operator computes distance, so we order by distance ascending.
+    # The score can be converted back to similarity: similarity = 1 - distance
+    results = (
+        db.query(SemanticEmbedding)
+        .options(joinedload(SemanticEmbedding.budget_item))
+        .order_by(SemanticEmbedding.vector.cosine_distance(query_vector))
+        .limit(top_k)
+        .all()
+    )
+
+    if not results:
+        print("No results found.")
+        db.close()
+        return []
+
+    # Calculate similarity score (optional) for the returned results
+    formatted_results = []
+    for emb in results:
+        # Distance = 1 - Cosine Similarity
+        # Thus, Cosine Similarity = 1 - Distance
+        # We can re-calculate the similarity in python or fetch the distance from the query if needed,
+        # but re-calculating here is simple enough to display the score.
+        emb_vec = emb.vector
+        if emb_vec is not None:
+            dot_product = np.dot(query_vector, emb_vec)
+            norm1 = np.linalg.norm(query_vector)
+            norm2 = np.linalg.norm(emb_vec)
+            score = dot_product / (norm1 * norm2) if norm1 > 0 and norm2 > 0 else 0.0
+        else:
+            score = 0.0
+
+        formatted_results.append({
+            "score": round(score, 4),
+            "thai_text": emb.budget_item.thai_text,
+            "numerical_data": emb.budget_item.numerical_data,
+            "page_number": emb.budget_item.page_number
+        })
+
+    db.close()
+    return formatted_results
+
+if __name__ == "__main__":
+    # Example usage
+    # results = search_budget_items("nutrition support for early childhood")
+    # for res in results:
+    #     print(f"[{res['score']}] {res['thai_text']}")
+    print("Search module ready.")
