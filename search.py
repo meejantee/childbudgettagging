@@ -29,10 +29,11 @@ def expand_query(query: str) -> str:
             expanded += f" {thai_term}"
     return expanded
 
-def search_budget_items(query: str, top_k: int = 5):
+def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
     """
     Embeds the user query and searches the database for the most semantically similar budget items
     using pgvector's cosine distance operator (<=>).
+    Filters out results that are below the min_score threshold.
     """
     # Pre-process the query for cross-lingual expansion
     expanded_query = expand_query(query)
@@ -80,12 +81,14 @@ def search_budget_items(query: str, top_k: int = 5):
         else:
             score = 0.0
 
-        formatted_results.append({
-            "score": round(score, 4),
-            "thai_text": emb.budget_item.thai_text,
-            "numerical_data": emb.budget_item.numerical_data,
-            "page_number": emb.budget_item.page_number
-        })
+        # Only append if the score meets the minimum threshold
+        if score >= min_score:
+            formatted_results.append({
+                "score": round(score, 4),
+                "thai_text": emb.budget_item.thai_text,
+                "numerical_data": emb.budget_item.numerical_data,
+                "page_number": emb.budget_item.page_number
+            })
 
     db.close()
     return formatted_results
@@ -96,10 +99,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Search the budget database using semantic embeddings.")
     parser.add_argument("query", type=str, help="The search query (in English or Thai)")
     parser.add_argument("--top_k", type=int, default=5, help="Number of results to return (default: 5)")
+    parser.add_argument("--min_score", type=float, default=0.0, help="Minimum cosine similarity score (0.0 to 1.0) to filter results")
 
     args = parser.parse_args()
 
-    results = search_budget_items(args.query, top_k=args.top_k)
+    results = search_budget_items(args.query, top_k=args.top_k, min_score=args.min_score)
 
     print("\n--- Search Results ---")
 
