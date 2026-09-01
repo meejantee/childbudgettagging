@@ -4,16 +4,49 @@ from sqlalchemy.orm import joinedload
 from models import SessionLocal, BudgetItem, SemanticEmbedding
 from pipeline import model # Reuse the loaded model
 
+# Dictionary mapping common English PF4C (Public Finance for Children) terms
+# to their formal Thai bureaucratic counterparts.
+QUERY_EXPANSION_MAP = {
+    "human trafficking": "การค้ามนุษย์",
+    "child welfare": "สวัสดิการเด็ก",
+    "migrant workers": "แรงงานต่างด้าว",
+    "nutrition support": "การสนับสนุนโภชนาการ",
+    "early childhood": "เด็กปฐมวัย",
+    "education": "การศึกษา",
+    "health": "สาธารณสุข",
+    "poverty": "ความยากจน",
+    "disability": "ความพิการ"
+}
+
+def expand_query(query: str) -> str:
+    """
+    Expands an English query with Thai bureaucratic keywords if matches are found.
+    """
+    expanded = query
+    query_lower = query.lower()
+    for eng_term, thai_term in QUERY_EXPANSION_MAP.items():
+        if eng_term in query_lower:
+            expanded += f" {thai_term}"
+    return expanded
+
 def search_budget_items(query: str, top_k: int = 5):
     """
     Embeds the user query and searches the database for the most semantically similar budget items
     using pgvector's cosine distance operator (<=>).
     """
-    print(f"Searching for: '{query}'")
+    # Pre-process the query for cross-lingual expansion
+    expanded_query = expand_query(query)
+
+    if expanded_query != query:
+        print(f"Original Query: '{query}'")
+        print(f"Expanded Query: '{expanded_query}'")
+    else:
+        print(f"Searching for: '{query}'")
     db = SessionLocal()
 
     # 1. Embed the query
-    query_vector = model.encode(query).tolist()
+    # Pass the EXPANDED query to the embedding model for much higher precision against Thai documents
+    query_vector = model.encode(expanded_query).tolist()
 
     # 2. Retrieve top K items using pgvector cosine distance order
     # Note: pgvector <=> operator computes distance, so we order by distance ascending.

@@ -22,10 +22,18 @@ class PDFExtractor:
 
         extracted_data = []
 
+        table_settings = {
+            "vertical_strategy": "lines",
+            "horizontal_strategy": "lines",
+            "intersection_y_tolerance": 5,
+        }
+
         with pdfplumber.open(file_path) as pdf:
             for page_num, page in enumerate(pdf.pages, start=1):
-                # Try to extract a table normally first, if gridlines exist
-                tables = page.extract_tables()
+                # Try to extract a table using strict line boundaries first
+                tables = page.extract_tables(table_settings)
+
+                # Check if we got valid tables
                 if tables and any(len(table) > 0 for table in tables):
                     for table in tables:
                         for row in table:
