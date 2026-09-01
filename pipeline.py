@@ -4,9 +4,10 @@ from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding
 from extractor import PDFExtractor
 
 # Setup model
-# paraphrase-multilingual-MiniLM-L12-v2 is an excellent, fast, small model that supports 50+ languages including Thai.
-MODEL_NAME = os.getenv("EMBEDDING_MODEL", "paraphrase-multilingual-MiniLM-L12-v2")
-print(f"Loading embedding model: {MODEL_NAME}")
+# BAAI/bge-m3 is a state-of-the-art multilingual model that excels in Thai semantics.
+# Note: It is a larger model (~2.5GB) and outputs 1024-dimensional vectors.
+MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+print(f"Loading embedding model: {MODEL_NAME} (this may take a moment to load into memory...)")
 model = SentenceTransformer(MODEL_NAME)
 
 def process_pdf(file_path, budget_year=None, department=None, doc_type=None):

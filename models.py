@@ -49,10 +49,10 @@ class SemanticEmbedding(Base):
     id = Column(Integer, primary_key=True, index=True)
     budget_item_id = Column(Integer, ForeignKey("budget_items.id"))
 
-    # 384 is the default dimension for many sentence-transformers models (e.g. all-MiniLM-L6-v2, paraphrase-multilingual-MiniLM-L12-v2)
-    # If we later switch to OpenAI's text-embedding-3-small, it will be 1536.
-    # pgvector requires knowing the dimension at table creation time, or we can leave it unconstrained by omitting the size.
-    # Leaving it unconstrained allows flexibility if we switch models.
+    # Dimensions:
+    # BAAI/bge-m3 outputs 1024-dimensional vectors.
+    # OpenAI text-embedding-3-small outputs 1536.
+    # Leaving Vector() unconstrained allows us to switch models easily without migrating the schema.
     vector = Column(Vector())
 
     budget_item = relationship("BudgetItem", back_populates="embedding")
