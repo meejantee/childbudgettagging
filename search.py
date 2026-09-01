@@ -58,8 +58,19 @@ def search_budget_items(query: str, top_k: int = 5):
     return formatted_results
 
 if __name__ == "__main__":
-    # Example usage
-    # results = search_budget_items("nutrition support for early childhood")
-    # for res in results:
-    #     print(f"[{res['score']}] {res['thai_text']}")
-    print("Search module ready.")
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Search the budget database using semantic embeddings.")
+    parser.add_argument("query", type=str, help="The search query (in English or Thai)")
+    parser.add_argument("--top_k", type=int, default=5, help="Number of results to return (default: 5)")
+
+    args = parser.parse_args()
+
+    results = search_budget_items(args.query, top_k=args.top_k)
+
+    print("\n--- Search Results ---")
+    for res in results:
+        print(f"\nScore: {res['score']}")
+        print(f"Text: {res['thai_text']}")
+        print(f"Numbers: {res['numerical_data']}")
+        print(f"Page: {res['page_number']}")

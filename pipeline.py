@@ -66,6 +66,14 @@ def process_pdf(file_path, budget_year=None, department=None, doc_type=None):
     db.close()
 
 if __name__ == "__main__":
-    # Example usage (you would provide an actual PDF path here)
-    # process_pdf("example_budget.pdf", budget_year=2024, department="Education", doc_type="Draft")
-    print("Pipeline module ready.")
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Process a Thai Budget PDF and save semantic embeddings to the database.")
+    parser.add_argument("pdf_path", type=str, help="The path to the PDF file to process")
+    parser.add_argument("--year", type=int, default=None, help="The budget year (optional)")
+    parser.add_argument("--department", type=str, default=None, help="The department name (optional)")
+    parser.add_argument("--type", type=str, default=None, help="The document type (optional)")
+
+    args = parser.parse_args()
+
+    process_pdf(args.pdf_path, budget_year=args.year, department=args.department, doc_type=args.type)
