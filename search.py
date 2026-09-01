@@ -69,8 +69,24 @@ if __name__ == "__main__":
     results = search_budget_items(args.query, top_k=args.top_k)
 
     print("\n--- Search Results ---")
-    for res in results:
-        print(f"\nScore: {res['score']}")
-        print(f"Text: {res['thai_text']}")
-        print(f"Numbers: {res['numerical_data']}")
-        print(f"Page: {res['page_number']}")
+
+    # Also save to a text file for easier reading of Thai fonts on Windows
+    output_filename = "search_results.txt"
+    with open(output_filename, "w", encoding="utf-8") as f:
+        f.write(f"Search Query: '{args.query}'\n")
+        f.write("--- Search Results ---\n")
+
+        for res in results:
+            # Print to console
+            print(f"\nScore: {res['score']}")
+            print(f"Text: {res['thai_text']}")
+            print(f"Numbers: {res['numerical_data']}")
+            print(f"Page: {res['page_number']}")
+
+            # Write to file
+            f.write(f"\nScore: {res['score']}\n")
+            f.write(f"Text: {res['thai_text']}\n")
+            f.write(f"Numbers: {res['numerical_data']}\n")
+            f.write(f"Page: {res['page_number']}\n")
+
+    print(f"\n[!] Results have also been saved to {output_filename} for easier reading.")

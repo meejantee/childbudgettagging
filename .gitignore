@@ -21,3 +21,5 @@ coverage.xml
 .bzr/
 unicef_budget.db
 .env
+.gitignore
+search_results.txt
