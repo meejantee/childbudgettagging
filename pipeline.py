@@ -35,8 +35,8 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict
     """
     extracted_data = []
 
-    # Initialize HybridChunker
-    chunker = HybridChunker(tokenizer=model.model_name)
+    # Initialize HybridChunker using the global MODEL_NAME string
+    chunker = HybridChunker(tokenizer=MODEL_NAME)
 
     # Generate enriched chunks from the full document
     chunk_iter = chunker.chunk(doc_result.document)
