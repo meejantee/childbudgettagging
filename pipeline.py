@@ -1,12 +1,14 @@
 import os
 import gc
 from typing import List, Dict, Any
+import re
 import pandas as pd
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode
+from docling.chunking import HybridChunker
 from FlagEmbedding import BGEM3FlagModel
-from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding
+from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding, PendingReview, BudgetLineItem
 
 # Load the advanced BGE-M3 model capable of extracting dense and sparse vectors
 MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
@@ -26,36 +28,48 @@ def setup_docling_converter() -> DocumentConverter:
         }
     )
 
-def extract_tables_from_docling_result(doc_result, base_page_num=1) -> List[Dict[str, Any]]:
-    """Helper to extract and format tables from a docling result object."""
+def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict[str, Any]]:
+    """
+    Helper to extract and format data from a docling result object using HybridChunker.
+    Preserves document hierarchy (headings, table columns) in the chunk text.
+    """
     extracted_data = []
 
-    # Iterate over native tables found by docling
-    for table in doc_result.document.tables:
-        page_num = next(iter(table.prov)).page_no if table.prov else 1
-        bbox = next(iter(table.prov)).bbox.model_dump() if table.prov and next(iter(table.prov)).bbox else None
+    # Initialize HybridChunker
+    chunker = HybridChunker(tokenizer=model.model_name)
 
-        # Convert table to pandas DataFrame
-        df = table.export_to_dataframe()
+    # Generate enriched chunks from the full document
+    chunk_iter = chunker.chunk(doc_result.document)
 
-        # Forward fill hierarchical columns (common in Thai government budgets where categories span multiple rows)
-        df.ffill(inplace=True)
+    for chunk in chunk_iter:
+        # Get bounding box and page from the first provenance item if available
+        bbox = None
+        page_num = 1
+        if chunk.meta.doc_items and len(chunk.meta.doc_items) > 0:
+            first_item = chunk.meta.doc_items[0]
+            if hasattr(first_item, 'prov') and first_item.prov:
+                prov = next(iter(first_item.prov))
+                page_num = prov.page_no
+                if hasattr(prov, 'bbox') and prov.bbox:
+                    bbox = prov.bbox.model_dump()
 
-        for index, row in df.iterrows():
-            # Convert the row into a structured semantic string
-            # e.g., "Category: Health | Program: Nutrition | Budget: 50000"
-            row_items = [f"{col}: {val}" for col, val in row.items() if pd.notna(col) and pd.notna(val) and str(val).strip()]
-            semantic_string = " | ".join(row_items)
+        # Extract the rich text (which includes contextualized headers/metadata from Docling)
+        semantic_string = chunk.text
 
-            if not semantic_string.strip():
-                continue
+        if not semantic_string or not semantic_string.strip():
+            continue
 
-            extracted_data.append({
-                "page_number": base_page_num + (page_num - 1),
-                "thai_text": semantic_string,
-                "numerical_data": [], # We rely on semantic_string for now
-                "bounding_box": bbox
-            })
+        # Optional: Attempt to extract numbers for the HITL logic using a simple regex
+        # Look for numbers with commas or decimals
+        found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\b', semantic_string)
+
+        extracted_data.append({
+            "page_number": base_page_num + (page_num - 1),
+            "thai_text": semantic_string,
+            "numerical_data": found_numbers,
+            "bounding_box": bbox,
+            "is_table": any([item.label == "table" for item in chunk.meta.doc_items]) if chunk.meta.doc_items else False
+        })
 
     return extracted_data
 
@@ -85,7 +99,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
         # Convert the chunked temporary PDF
         doc_result = converter.convert(temp_path)
-        extracted_data = extract_tables_from_docling_result(doc_result, base_page_num=1)
+        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1)
 
     finally:
         if os.path.exists(temp_path):
@@ -137,7 +151,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             print(f"Extracted {len(extracted_data)} rows from pages {start_page}-{end_page}. Generating embeddings...")
 
             # Pass start_page to offset the local page numbers inside the chunk
-            save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page)
+            save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page, budget_year, department)
             total_extracted += len(extracted_data)
 
             gc.collect()
@@ -146,11 +160,11 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         # Non-PDF execution path (e.g., Word Docs, Excel) processed directly by docling in one go
         print(f"Non-PDF document detected ({ext}). Processing full document at once...")
         doc_result = converter.convert(file_path)
-        extracted_data = extract_tables_from_docling_result(doc_result, base_page_num=1)
+        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1)
 
         if extracted_data:
-            print(f"Extracted {len(extracted_data)} rows. Generating dense and sparse embeddings...")
-            save_embeddings_to_db(db, raw_doc.id, extracted_data, 1)
+            print(f"Extracted {len(extracted_data)} chunks. Generating dense and sparse embeddings...")
+            save_embeddings_to_db(db, raw_doc.id, extracted_data, 1, budget_year, department)
             total_extracted += len(extracted_data)
 
         gc.collect()
@@ -158,8 +172,58 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
     print(f"Pipeline completed successfully. {total_extracted} total rows saved to DB.")
     db.close()
 
-def save_embeddings_to_db(db, doc_id, extracted_data, start_page):
-    """Helper to generate vectors and save to database to avoid code duplication."""
+def validate_and_route_item(item, db, doc_id, global_page, budget_year, department):
+    """
+    HITL Validation Logic: Checks if the chunk looks like a valid budget line.
+    Routes to BudgetLineItem, PendingReview, or BudgetItem.
+    """
+    thai_text = item["thai_text"]
+    numbers = item.get("numerical_data", [])
+
+    # Heuristic: If it's a table chunk and has large numbers, try to structured it
+    # If it fails basic validation, send to HITL PendingReview
+
+    is_table = item.get("is_table", False)
+
+    if is_table and numbers:
+        try:
+            # Simple heuristic for Thai Budgets: assume the last large number is the budget amount
+            # Remove commas and parse
+            raw_num_str = numbers[-1].replace(',', '')
+            budget_amount = int(float(raw_num_str))
+
+            # Additional validation: Budget amounts are usually large
+            if budget_amount < 1000:
+                raise ValueError("Budget amount too low, likely parsed wrong column")
+
+            # Valid structured item!
+            structured_item = BudgetLineItem(
+                document_id=doc_id,
+                fiscal_year=budget_year or 2024, # Fallback
+                ministry=department or "Unknown",
+                strategic_plan="Extracted Plan", # In production, extract this from chunk metadata
+                budget_amount=budget_amount
+            )
+            db.add(structured_item)
+            return True, None # Handled, no pending review
+
+        except Exception as e:
+            # Failed validation - Send to HITL Queue
+            pending = PendingReview(
+                document_id=doc_id,
+                page_number=global_page,
+                raw_text=thai_text,
+                extracted_numbers=numbers,
+                reason=f"Validation failed: {str(e)}"
+            )
+            db.add(pending)
+            return False, pending
+
+    # Not a table or no numbers, just store as normal semantic text chunk for vector search
+    return True, None
+
+def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=None, department=None):
+    """Helper to generate vectors, run HITL routing, and save to database."""
     texts_to_embed = [item["thai_text"] for item in extracted_data]
 
     embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
@@ -167,17 +231,23 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page):
     sparse_vecs = embeddings['lexical_weights']
 
     for i, item in enumerate(extracted_data):
+        global_page = (start_page - 1) + item.get("page_number", 1)
+
+        # 1. Run HITL Validation & Routing
+        handled, pending_obj = validate_and_route_item(item, db, doc_id, global_page, budget_year, department)
+
+        # 2. Save base BudgetItem and Embeddings regardless (so it's searchable)
+        # Note: In strict production, you might not embed pending items until reviewed,
+        # but for this pipeline we'll make them searchable but flagged.
         budget_item = BudgetItem(
             document_id=doc_id,
-            # For PDFs, offset the local chunk page number. For Word docs, start_page is 1.
-            page_number=(start_page - 1) + item.get("page_number", 1),
+            page_number=global_page,
             bounding_box=item.get("bounding_box"),
             thai_text=item["thai_text"],
             numerical_data=item.get("numerical_data", [])
         )
         db.add(budget_item)
-        db.commit()
-        db.refresh(budget_item)
+        db.flush() # flush to get ID without full commit yet
 
         embedding_entry = SemanticEmbedding(
             budget_item_id=budget_item.id,

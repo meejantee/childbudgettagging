@@ -31,6 +31,32 @@ class RawDocument(Base):
     extracted_data = Column(JSON, nullable=True) # Full JSON dump of the extracted structure for reference
 
     items = relationship("BudgetItem", back_populates="document")
+    pending_items = relationship("PendingReview", back_populates="document")
+    structured_items = relationship("BudgetLineItem", back_populates="document")
+
+class PendingReview(Base):
+    __tablename__ = "pending_reviews"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("raw_documents.id"))
+    page_number = Column(Integer)
+    raw_text = Column(Text, nullable=False)
+    extracted_numbers = Column(JSON, nullable=True)
+    reason = Column(String, nullable=False) # e.g., "Regex failed", "Low confidence"
+
+    document = relationship("RawDocument", back_populates="pending_items")
+
+class BudgetLineItem(Base):
+    __tablename__ = "budget_line_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("raw_documents.id"))
+    fiscal_year = Column(Integer, index=True)
+    ministry = Column(String, index=True)
+    strategic_plan = Column(String, index=True)
+    budget_amount = Column(Integer, nullable=False)
+
+    document = relationship("RawDocument", back_populates="structured_items")
 
 class BudgetItem(Base):
     __tablename__ = "budget_items"

@@ -9,3 +9,5 @@ docling
 pandas
 FlagEmbedding
 PyPDF2
+streamlit
+plotly
