@@ -1,6 +1,7 @@
 import os
 from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, JSON
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from sqlalchemy.dialects.postgresql import JSONB
 from pgvector.sqlalchemy import Vector
 from dotenv import load_dotenv
 
@@ -37,6 +38,7 @@ class BudgetItem(Base):
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("raw_documents.id"))
     page_number = Column(Integer)
+    bounding_box = Column(JSON, nullable=True) # Metadata for UI mapping
     thai_text = Column(Text, nullable=False)
     numerical_data = Column(JSON, nullable=True) # Stores the extracted budget numbers linked to this text
 
@@ -54,6 +56,7 @@ class SemanticEmbedding(Base):
     # OpenAI text-embedding-3-small outputs 1536.
     # Leaving Vector() unconstrained allows us to switch models easily without migrating the schema.
     vector = Column(Vector())
+    sparse_weights = Column(JSONB, nullable=True) # For hybrid lexical search
 
     budget_item = relationship("BudgetItem", back_populates="embedding")
 

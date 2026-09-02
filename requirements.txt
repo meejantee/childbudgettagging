@@ -1,7 +1,10 @@
-pdfplumber
+# pdfplumber
 sqlalchemy
 pgvector
 psycopg2-binary
-sentence-transformers
+# sentence-transformers
 python-dotenv
 numpy
+docling
+pandas
+FlagEmbedding
