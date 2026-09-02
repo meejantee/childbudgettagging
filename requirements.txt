@@ -8,3 +8,4 @@ numpy
 docling
 pandas
 FlagEmbedding
+PyPDF2

@@ -25,44 +25,68 @@ def setup_docling_converter() -> DocumentConverter:
         }
     )
 
-def extract_tables_from_batch(converter: DocumentConverter, file_path: str, page_ranges: str) -> List[Dict[str, Any]]:
-    """Extracts tables from a specific page range to conserve RAM."""
-    print(f"Converting pages {page_ranges}...")
-    doc_result = converter.convert(file_path, page_no=page_ranges)
+def extract_tables_from_batch(converter: DocumentConverter, file_path: str, start_page: int, end_page: int) -> List[Dict[str, Any]]:
+    """Extracts tables from a specific page range to conserve RAM by creating a temporary PDF."""
+    import tempfile
+    from PyPDF2 import PdfReader, PdfWriter
+
+    print(f"Converting pages {start_page}-{end_page}...")
+
+    # Create a temporary PDF file for the specific chunk
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as temp_pdf:
+        temp_path = temp_pdf.name
 
     extracted_data = []
+    try:
+        reader = PdfReader(file_path)
+        writer = PdfWriter()
 
-    # Iterate over native tables found by TableFormer
-    for table in doc_result.document.tables:
-        page_num = next(iter(table.prov)).page_no if table.prov else 1
-        bbox = next(iter(table.prov)).bbox.model_dump() if table.prov and next(iter(table.prov)).bbox else None
+        # PyPDF2 is 0-indexed, while our start_page is 1-indexed
+        for i in range(start_page - 1, end_page):
+            if i < len(reader.pages):
+                writer.add_page(reader.pages[i])
 
-        # Convert table to pandas DataFrame
-        df = table.export_to_dataframe()
+        with open(temp_path, "wb") as f_out:
+            writer.write(f_out)
 
-        # Forward fill hierarchical columns (common in Thai government budgets where categories span multiple rows)
-        df.ffill(inplace=True)
+        # Convert the chunked temporary PDF
+        doc_result = converter.convert(temp_path)
 
-        for index, row in df.iterrows():
-            # Convert the row into a structured semantic string
-            # e.g., "Category: Health | Program: Nutrition | Budget: 50000"
-            row_items = [f"{col}: {val}" for col, val in row.items() if pd.notna(col) and pd.notna(val) and str(val).strip()]
-            semantic_string = " | ".join(row_items)
+        # Iterate over native tables found by TableFormer
+        for table in doc_result.document.tables:
+            page_num = next(iter(table.prov)).page_no if table.prov else 1
+            bbox = next(iter(table.prov)).bbox.model_dump() if table.prov and next(iter(table.prov)).bbox else None
 
-            if not semantic_string.strip():
-                continue
+            # Convert table to pandas DataFrame
+            df = table.export_to_dataframe()
 
-            # Store numerical data separately if needed (for simplicity here, we capture everything in the semantic string,
-            # but you can parse out digits into a numerical_data array).
+            # Forward fill hierarchical columns (common in Thai government budgets where categories span multiple rows)
+            df.ffill(inplace=True)
 
-            extracted_data.append({
-                "page_number": page_num,
-                "thai_text": semantic_string,
-                "numerical_data": [], # We rely on semantic_string for now
-                "bounding_box": bbox
-            })
+            for index, row in df.iterrows():
+                # Convert the row into a structured semantic string
+                # e.g., "Category: Health | Program: Nutrition | Budget: 50000"
+                row_items = [f"{col}: {val}" for col, val in row.items() if pd.notna(col) and pd.notna(val) and str(val).strip()]
+                semantic_string = " | ".join(row_items)
+
+                if not semantic_string.strip():
+                    continue
+
+                # Store numerical data separately if needed (for simplicity here, we capture everything in the semantic string,
+                # but you can parse out digits into a numerical_data array).
+
+                extracted_data.append({
+                    "page_number": page_num, # Local to the chunk, you might map this back to global page_num
+                    "thai_text": semantic_string,
+                    "numerical_data": [], # We rely on semantic_string for now
+                    "bounding_box": bbox
+                })
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
 
     return extracted_data
+
 
 def process_pdf(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 50):
     """
@@ -71,13 +95,9 @@ def process_pdf(file_path: str, budget_year: int = None, department: str = None,
     db = SessionLocal()
     converter = setup_docling_converter()
 
-    # Fast initial parse just to get total page count (docling doesn't have a direct quick-count,
-    # but for this script we will assume we can estimate or the user knows.
-    # To prevent stalling, we will just iterate until docling fails or we hit a max.
-    # Alternatively, PyMuPDF can instantly get page counts, but let's just do an arbitrary large loop)
-    import pypdfium2 as pdfium
-    pdf_doc = pdfium.PdfDocument(file_path)
-    total_pages = len(pdf_doc)
+    from PyPDF2 import PdfReader
+    reader = PdfReader(file_path)
+    total_pages = len(reader.pages)
     print(f"Total pages detected: {total_pages}. Processing in chunks of {chunk_size}...")
 
     # 1. Save Raw Document metadata
@@ -96,15 +116,14 @@ def process_pdf(file_path: str, budget_year: int = None, department: str = None,
 
     for start_page in range(1, total_pages + 1, chunk_size):
         end_page = min(start_page + chunk_size - 1, total_pages)
-        page_ranges = f"{start_page}-{end_page}"
 
-        extracted_data = extract_tables_from_batch(converter, file_path, page_ranges)
+        extracted_data = extract_tables_from_batch(converter, file_path, start_page, end_page)
         total_extracted += len(extracted_data)
 
         if not extracted_data:
             continue
 
-        print(f"Extracted {len(extracted_data)} rows from pages {page_ranges}. Generating dense and sparse embeddings...")
+        print(f"Extracted {len(extracted_data)} rows from pages {start_page}-{end_page}. Generating dense and sparse embeddings...")
 
         texts_to_embed = [item["thai_text"] for item in extracted_data]
 
@@ -116,7 +135,8 @@ def process_pdf(file_path: str, budget_year: int = None, department: str = None,
         for i, item in enumerate(extracted_data):
             budget_item = BudgetItem(
                 document_id=raw_doc.id,
-                page_number=item.get("page_number", 1),
+                # Adjust chunk-local page num to global
+                page_number=(start_page - 1) + item.get("page_number", 1),
                 bounding_box=item.get("bounding_box"),
                 thai_text=item["thai_text"],
                 numerical_data=item.get("numerical_data", [])
