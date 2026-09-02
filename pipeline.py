@@ -271,4 +271,28 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    process_file(args.file_path, budget_year=args.year, department=args.department, doc_type=args.type, chunk_size=args.chunk_size)
+    # Interactive Prompts for missing metadata
+    budget_year = args.year
+    if budget_year is None:
+        year_input = input("Please enter the Budget Year (e.g., 2024 or 2567), or press Enter to skip: ").strip()
+        if year_input.isdigit():
+            budget_year = int(year_input)
+
+    department = args.department
+    if not department:
+        dept_input = input("Please enter the Ministry/Department name, or press Enter to skip: ").strip()
+        if dept_input:
+            department = dept_input
+
+    doc_type = args.type
+    if not doc_type:
+        type_input = input("Please enter the Document Type (e.g., Plan, Report), or press Enter to skip: ").strip()
+        if type_input:
+            doc_type = type_input
+
+    print("\nStarting pipeline with the following metadata:")
+    print(f"- Year: {budget_year or 'Not provided'}")
+    print(f"- Department: {department or 'Not provided'}")
+    print(f"- Type: {doc_type or 'Not provided'}\n")
+
+    process_file(args.file_path, budget_year=budget_year, department=department, doc_type=doc_type, chunk_size=args.chunk_size)
