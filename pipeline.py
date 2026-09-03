@@ -228,7 +228,12 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=No
 
     embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
     dense_vecs = embeddings['dense_vecs'].tolist()
-    sparse_vecs = embeddings['lexical_weights']
+
+    # Cast numpy.float32 to native python float for JSONB serialization
+    sparse_vecs = []
+    for weight_dict in embeddings['lexical_weights']:
+        clean_dict = {str(k): float(v) for k, v in weight_dict.items()}
+        sparse_vecs.append(clean_dict)
 
     for i, item in enumerate(extracted_data):
         global_page = (start_page - 1) + item.get("page_number", 1)
