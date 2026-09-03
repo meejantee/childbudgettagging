@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine, Column, Integer, String, Text, ForeignKey, JSON
+from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Text, ForeignKey, JSON
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 from pgvector.sqlalchemy import Vector
@@ -54,7 +54,7 @@ class BudgetLineItem(Base):
     fiscal_year = Column(Integer, index=True)
     ministry = Column(String, index=True)
     strategic_plan = Column(String, index=True)
-    budget_amount = Column(Integer, nullable=False)
+    budget_amount = Column(BigInteger, nullable=False)
 
     document = relationship("RawDocument", back_populates="structured_items")
 
