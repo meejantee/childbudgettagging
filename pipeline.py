@@ -11,29 +11,32 @@ from FlagEmbedding import BGEM3FlagModel
 from sentence_transformers import SentenceTransformer
 from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding, PendingReview, BudgetLineItem
 
-# Determine which model to load
-MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
-IS_BGE = "bge-m3" in MODEL_NAME.lower()
-IS_OPENAI = "text-embedding" in MODEL_NAME.lower()
+def get_model():
+    """Dynamically loads the model based on current os.environ settings."""
+    MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+    IS_BGE = "bge-m3" in MODEL_NAME.lower()
+    IS_OPENAI = "text-embedding" in MODEL_NAME.lower()
 
-model = None
-openai_client = None
+    model = None
+    openai_client = None
 
-if IS_OPENAI:
-    from openai import OpenAI
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("WARNING: OPENAI_API_KEY is not set. You will not be able to generate embeddings.")
+    if IS_OPENAI:
+        from openai import OpenAI
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            print("WARNING: OPENAI_API_KEY is not set. You will not be able to generate embeddings.")
+        else:
+            print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
+            openai_client = OpenAI(api_key=api_key)
+    elif IS_BGE:
+        print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
+        model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
     else:
-        print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
-        openai_client = OpenAI(api_key=api_key)
-elif IS_BGE:
-    print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
-    model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
-else:
-    print(f"Loading standard SentenceTransformer model: {MODEL_NAME} (this may take a moment...)")
-    # trust_remote_code=True is often required for new Qwen-based GTE models
-    model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
+        print(f"Loading standard SentenceTransformer model: {MODEL_NAME} (this may take a moment...)")
+        # trust_remote_code=True is often required for new Qwen-based GTE models
+        model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
+
+    return model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
 
 def setup_docling_converter() -> DocumentConverter:
     """Configures Docling to explicitly use TableFormer for strict grid parsing."""
@@ -47,7 +50,7 @@ def setup_docling_converter() -> DocumentConverter:
         }
     )
 
-def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict[str, Any]]:
+def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="BAAI/bge-m3", is_openai=False) -> List[Dict[str, Any]]:
     """
     Helper to extract and format data from a docling result object using HybridChunker.
     Preserves document hierarchy (headings, table columns) in the chunk text.
@@ -56,7 +59,7 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict
 
     # Initialize HybridChunker
     # Use MODEL_NAME if using HuggingFace models, otherwise fallback to a standard tokenizer for OpenAI
-    tokenizer_name = MODEL_NAME if not IS_OPENAI else "sentence-transformers/all-MiniLM-L6-v2"
+    tokenizer_name = model_name if not is_openai else "sentence-transformers/all-MiniLM-L6-v2"
     chunker = HybridChunker(tokenizer=tokenizer_name)
 
     # Generate enriched chunks from the full document
@@ -94,7 +97,7 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict
 
     return extracted_data
 
-def extract_tables_from_batch(converter: DocumentConverter, file_path: str, start_page: int, end_page: int) -> List[Dict[str, Any]]:
+def extract_tables_from_batch(converter: DocumentConverter, file_path: str, start_page: int, end_page: int, model_name: str, is_openai: bool) -> List[Dict[str, Any]]:
     """Extracts tables from a specific page range to conserve RAM by creating a temporary PDF."""
     import tempfile
     from PyPDF2 import PdfReader, PdfWriter
@@ -120,7 +123,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
         # Convert the chunked temporary PDF
         doc_result = converter.convert(temp_path)
-        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1)
+        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=model_name, is_openai=is_openai)
 
     finally:
         if os.path.exists(temp_path):
@@ -133,6 +136,8 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
     Main pipeline to extract data using docling, embed dense/sparse vectors, and save to DB.
     Automatically handles PDF (with memory-safe batching) and Word documents.
     """
+    model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
+
     db = SessionLocal()
     converter = setup_docling_converter()
 
@@ -164,7 +169,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         for start_page in range(1, total_pages + 1, chunk_size):
             end_page = min(start_page + chunk_size - 1, total_pages)
 
-            extracted_data = extract_tables_from_batch(converter, file_path, start_page, end_page)
+            extracted_data = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI)
 
             if not extracted_data:
                 continue
@@ -172,7 +177,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             print(f"Extracted {len(extracted_data)} rows from pages {start_page}-{end_page}. Generating embeddings...")
 
             # Pass start_page to offset the local page numbers inside the chunk
-            save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page, budget_year, department)
+            save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year, department)
             total_extracted += len(extracted_data)
 
             gc.collect()
@@ -181,11 +186,11 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         # Non-PDF execution path (e.g., Word Docs, Excel) processed directly by docling in one go
         print(f"Non-PDF document detected ({ext}). Processing full document at once...")
         doc_result = converter.convert(file_path)
-        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1)
+        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
 
         if extracted_data:
             print(f"Extracted {len(extracted_data)} chunks. Generating dense and sparse embeddings...")
-            save_embeddings_to_db(db, raw_doc.id, extracted_data, 1, budget_year, department)
+            save_embeddings_to_db(db, raw_doc.id, extracted_data, 1, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year, department)
             total_extracted += len(extracted_data)
 
         gc.collect()
@@ -243,7 +248,7 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
     # Not a table or no numbers, just store as normal semantic text chunk for vector search
     return True, None
 
-def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=None, department=None):
+def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year=None, department=None):
     """Helper to generate vectors, run HITL routing, and save to database."""
     texts_to_embed = [item["thai_text"] for item in extracted_data]
 

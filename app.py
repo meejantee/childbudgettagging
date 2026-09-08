@@ -168,9 +168,19 @@ with tab5:
         api_key = st.text_input("OpenAI API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
 
         if st.form_submit_button("Save to .env"):
+            # Clean up the display name to just the actual model identifier
+            clean_model_name = selected_model.split(" ")[0]
+
+            # Write to physical file for future terminal runs
             with open(".env", "w") as f:
-                f.write(f"EMBEDDING_MODEL={selected_model}\n")
+                f.write(f"EMBEDDING_MODEL={clean_model_name}\n")
                 if api_key:
                     f.write(f"OPENAI_API_KEY={api_key}\n")
-            st.success(f"Successfully updated `.env`! Please restart your terminal/pipeline script for changes to take effect.")
-            st.toast("Settings Saved!")
+
+            # Dynamically update the LIVE Python memory so the Search tab updates instantly
+            os.environ["EMBEDDING_MODEL"] = clean_model_name
+            if api_key:
+                os.environ["OPENAI_API_KEY"] = api_key
+
+            st.toast("Settings Saved! Restarting UI...")
+            st.rerun() # Forces Streamlit to instantly reload the app with the new environment variables
