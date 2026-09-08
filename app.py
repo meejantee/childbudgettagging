@@ -76,16 +76,19 @@ with tab1:
     if st.button("Search Database", type="primary"):
         if search_query:
             with st.spinner("Searching vectors..."):
-                results = search_budget_items(search_query, top_k=top_k, min_score=min_score)
+                try:
+                    results = search_budget_items(search_query, top_k=top_k, min_score=min_score)
 
-                if not results:
-                    st.warning("No matching results found above the minimum score.")
-                else:
-                    st.success(f"Found {len(results)} matches!")
-                    for res in results:
-                        with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
-                            st.write(f"**Text:** {res['thai_text']}")
-                            st.write(f"**Bounding Box:** {res['bounding_box']}")
+                    if not results:
+                        st.warning("No matching results found above the minimum score.")
+                    else:
+                        st.success(f"Found {len(results)} matches!")
+                        for res in results:
+                            with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
+                                st.write(f"**Text:** {res['thai_text']}")
+                                st.write(f"**Bounding Box:** {res['bounding_box']}")
+                except Exception as e:
+                    st.error(f"Search Failed. Are you using OpenAI without a valid API key? Error: {e}")
         else:
             st.error("Please enter a query.")
 
@@ -119,7 +122,7 @@ with tab2:
         st.subheader("Structured Database View")
         st.dataframe(filtered_df)
 
-with tab2:
+with tab3:
     st.header("Raw Semantic Text Chunks")
     st.write("This shows the raw text exactly as the AI sees it before it attempts to structure it into the dashboard.")
     raw_df = get_all_raw_chunks()
@@ -145,20 +148,29 @@ with tab5:
 
     current_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
 
-    st.info(f"**Currently Active Model:** {current_model}")
+    st.info(f"**Currently Active Model in backend:** {current_model}")
     st.write("*Note: To fully apply a new model to your data, you must update your `.env` file, wipe the database (`docker-compose down -v`), and re-run `pipeline.py` so the new vectors are generated.*")
 
-    st.subheader("Simulate Model Switch")
-    selected_model = st.selectbox(
-        "Select Embedding Model Architecture",
-        [
-            "BAAI/bge-m3 (Local, Best Hybrid)",
-            "Alibaba-NLP/gte-Qwen2-1.5B-instruct (Local, High RAM)",
-            "text-embedding-3-small (OpenAI API, Highly Accurate)"
-        ]
-    )
+    st.subheader("Update Environment Settings")
+    st.write("Use this form to dynamically update your local `.env` file for the next time you run the backend.")
 
-    if "OpenAI" in selected_model:
-        api_key = st.text_input("OpenAI API Key (sk-...)", type="password")
-        if api_key:
-            st.success("API Key registered for this session!")
+    with st.form("env_form"):
+        selected_model = st.selectbox(
+            "Select Embedding Model Architecture",
+            [
+                "BAAI/bge-m3",
+                "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                "text-embedding-3-small"
+            ],
+            index=0 if "bge" in current_model.lower() else (2 if "text-embedding" in current_model.lower() else 1)
+        )
+
+        api_key = st.text_input("OpenAI API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+
+        if st.form_submit_button("Save to .env"):
+            with open(".env", "w") as f:
+                f.write(f"EMBEDDING_MODEL={selected_model}\n")
+                if api_key:
+                    f.write(f"OPENAI_API_KEY={api_key}\n")
+            st.success(f"Successfully updated `.env`! Please restart your terminal/pipeline script for changes to take effect.")
+            st.toast("Settings Saved!")

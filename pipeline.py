@@ -23,9 +23,10 @@ if IS_OPENAI:
     from openai import OpenAI
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        raise ValueError("OPENAI_API_KEY environment variable is required when using an OpenAI embedding model.")
-    print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
-    openai_client = OpenAI(api_key=api_key)
+        print("WARNING: OPENAI_API_KEY is not set. You will not be able to generate embeddings.")
+    else:
+        print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
+        openai_client = OpenAI(api_key=api_key)
 elif IS_BGE:
     print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
     model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
@@ -53,8 +54,10 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1) -> List[Dict
     """
     extracted_data = []
 
-    # Initialize HybridChunker using the global MODEL_NAME string
-    chunker = HybridChunker(tokenizer=MODEL_NAME)
+    # Initialize HybridChunker
+    # Use MODEL_NAME if using HuggingFace models, otherwise fallback to a standard tokenizer for OpenAI
+    tokenizer_name = MODEL_NAME if not IS_OPENAI else "sentence-transformers/all-MiniLM-L6-v2"
+    chunker = HybridChunker(tokenizer=tokenizer_name)
 
     # Generate enriched chunks from the full document
     chunk_iter = chunker.chunk(doc_result.document)
@@ -208,7 +211,7 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             # Simple heuristic for Thai Budgets: assume the last large number is the budget amount
             # Remove commas and parse
             raw_num_str = numbers[-1].replace(',', '')
-            budget_amount = int(float(raw_num_str))
+            budget_amount = float(raw_num_str)
 
             # Additional validation: Budget amounts are usually large
             if budget_amount < 1000:
@@ -245,6 +248,8 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=No
     texts_to_embed = [item["thai_text"] for item in extracted_data]
 
     if IS_OPENAI:
+        if not openai_client:
+             raise ValueError("OpenAI client not initialized. Check OPENAI_API_KEY.")
         # Request batch embeddings from OpenAI
         response = openai_client.embeddings.create(input=texts_to_embed, model=MODEL_NAME)
         dense_vecs = [item.embedding for item in response.data]
@@ -286,12 +291,13 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=No
         embedding_entry = SemanticEmbedding(
             budget_item_id=budget_item.id,
             vector=dense_vecs[i],
-            sparse_weights=sparse_vecs[i]
+            sparse_weights=sparse_vecs[i] # Store the lexical weights in JSONB
         )
         db.add(embedding_entry)
 
     db.commit()
-    del texts_to_embed, embeddings, dense_vecs, sparse_vecs
+    if not IS_OPENAI:
+        del texts_to_embed, embeddings, dense_vecs, sparse_vecs
 
 if __name__ == "__main__":
     import argparse

@@ -2,7 +2,12 @@ import os
 import numpy as np
 from sqlalchemy.orm import joinedload
 from models import SessionLocal, BudgetItem, SemanticEmbedding
-from pipeline import model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
+
+# Delay loading the model until search is actually run
+# to prevent Streamlit UI from crashing if API keys are missing on startup.
+def get_model():
+    from pipeline import model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
+    return model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
 
 QUERY_EXPANSION_MAP = {
     "human trafficking": "การค้ามนุษย์",
@@ -25,6 +30,8 @@ def expand_query(query: str) -> str:
     return expanded
 
 def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
+    model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
+
     expanded_query = expand_query(query)
 
     if expanded_query != query:
@@ -37,6 +44,8 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
 
     # Generate dense and/or sparse representations of the query
     if IS_OPENAI:
+        if not openai_client:
+            raise ValueError("OpenAI client not initialized. Check API Key.")
         response = openai_client.embeddings.create(input=[expanded_query], model=MODEL_NAME)
         query_dense = response.data[0].embedding
         query_sparse = {}
