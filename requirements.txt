@@ -11,3 +11,5 @@ FlagEmbedding
 PyPDF2
 streamlit
 plotly
+sentence-transformers
+einops

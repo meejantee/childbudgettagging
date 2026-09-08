@@ -8,13 +8,20 @@ from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMode
 from docling.chunking import HybridChunker
 from FlagEmbedding import BGEM3FlagModel
+from sentence_transformers import SentenceTransformer
 from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding, PendingReview, BudgetLineItem
 
-# Load the advanced BGE-M3 model capable of extracting dense and sparse vectors
+# Determine which model to load
 MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
-print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
-# use_fp16=True helps conserve memory on local machines if GPU/CPU allows
-model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
+IS_BGE = "bge-m3" in MODEL_NAME.lower()
+
+if IS_BGE:
+    print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
+    model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
+else:
+    print(f"Loading standard SentenceTransformer model: {MODEL_NAME} (this may take a moment...)")
+    # trust_remote_code=True is often required for new Qwen-based GTE models
+    model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
 
 def setup_docling_converter() -> DocumentConverter:
     """Configures Docling to explicitly use TableFormer for strict grid parsing."""
@@ -226,14 +233,20 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=No
     """Helper to generate vectors, run HITL routing, and save to database."""
     texts_to_embed = [item["thai_text"] for item in extracted_data]
 
-    embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
-    dense_vecs = embeddings['dense_vecs'].tolist()
+    if IS_BGE:
+        # BGE-M3 supports both dense and sparse native outputs
+        embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
+        dense_vecs = embeddings['dense_vecs'].tolist()
 
-    # Cast numpy.float32 to native python float for JSONB serialization
-    sparse_vecs = []
-    for weight_dict in embeddings['lexical_weights']:
-        clean_dict = {str(k): float(v) for k, v in weight_dict.items()}
-        sparse_vecs.append(clean_dict)
+        # Cast numpy.float32 to native python float for JSONB serialization
+        sparse_vecs = []
+        for weight_dict in embeddings['lexical_weights']:
+            clean_dict = {str(k): float(v) for k, v in weight_dict.items()}
+            sparse_vecs.append(clean_dict)
+    else:
+        # Standard models (like Qwen) usually only output dense vectors by default via sentence-transformers
+        dense_vecs = model.encode(texts_to_embed).tolist()
+        sparse_vecs = [{}] * len(dense_vecs) # Empty sparse dict
 
     for i, item in enumerate(extracted_data):
         global_page = (start_page - 1) + item.get("page_number", 1)

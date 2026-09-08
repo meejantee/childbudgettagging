@@ -2,7 +2,7 @@ import os
 import numpy as np
 from sqlalchemy.orm import joinedload
 from models import SessionLocal, BudgetItem, SemanticEmbedding
-from pipeline import model # Reuse the initialized BGEM3FlagModel
+from pipeline import model, IS_BGE # Reuse the initialized model
 
 QUERY_EXPANSION_MAP = {
     "human trafficking": "การค้ามนุษย์",
@@ -36,9 +36,13 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
     db = SessionLocal()
 
     # Generate both dense and sparse representations of the query
-    embeddings = model.encode([expanded_query], return_dense=True, return_sparse=True)
-    query_dense = embeddings['dense_vecs'][0].tolist()
-    query_sparse = embeddings['lexical_weights'][0] # Used later for hybrid search algorithms
+    if IS_BGE:
+        embeddings = model.encode([expanded_query], return_dense=True, return_sparse=True)
+        query_dense = embeddings['dense_vecs'][0].tolist()
+        query_sparse = embeddings['lexical_weights'][0] # Used later for hybrid search algorithms
+    else:
+        query_dense = model.encode(expanded_query).tolist()
+        query_sparse = {}
 
     # Retrieve top K items using pgvector cosine distance on the DENSE vector
     results = (
