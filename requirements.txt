@@ -13,3 +13,4 @@ streamlit
 plotly
 sentence-transformers
 einops
+openai

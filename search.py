@@ -2,7 +2,7 @@ import os
 import numpy as np
 from sqlalchemy.orm import joinedload
 from models import SessionLocal, BudgetItem, SemanticEmbedding
-from pipeline import model, IS_BGE # Reuse the initialized model
+from pipeline import model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
 
 QUERY_EXPANSION_MAP = {
     "human trafficking": "การค้ามนุษย์",
@@ -35,8 +35,12 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
 
     db = SessionLocal()
 
-    # Generate both dense and sparse representations of the query
-    if IS_BGE:
+    # Generate dense and/or sparse representations of the query
+    if IS_OPENAI:
+        response = openai_client.embeddings.create(input=[expanded_query], model=MODEL_NAME)
+        query_dense = response.data[0].embedding
+        query_sparse = {}
+    elif IS_BGE:
         embeddings = model.encode([expanded_query], return_dense=True, return_sparse=True)
         query_dense = embeddings['dense_vecs'][0].tolist()
         query_sparse = embeddings['lexical_weights'][0] # Used later for hybrid search algorithms

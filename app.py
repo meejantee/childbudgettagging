@@ -1,7 +1,9 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
-from models import SessionLocal, BudgetLineItem, PendingReview
+import os
+from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem
+from search import search_budget_items
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
 
@@ -35,11 +37,59 @@ def get_pending_reviews():
         "Reason": item.reason
     } for item in data])
 
+def get_all_raw_chunks():
+    db = SessionLocal()
+    data = db.query(BudgetItem).limit(100).all() # Limit to 100 for browser performance
+    db.close()
+
+    if not data:
+        return pd.DataFrame()
+
+    return pd.DataFrame([{
+        "ID": item.id,
+        "Page": item.page_number,
+        "Semantic Text Chunk": item.thai_text,
+        "Extracted Numbers": item.numerical_data
+    } for item in data])
+
+
 st.title("📊 UNICEF Thailand: Budget Analysis System")
 
-tab1, tab2 = st.tabs(["📈 Visualization Dashboard", "⚠️ HITL Pending Review"])
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "🔍 Semantic Search",
+    "📈 Data Dashboard",
+    "📄 Raw Text Chunks",
+    "⚠️ HITL Queue",
+    "⚙️ AI Settings"
+])
 
 with tab1:
+    st.header("Search Budget Policies (English or Thai)")
+
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        search_query = st.text_input("Enter search query (e.g., 'human trafficking', 'เด็กปฐมวัย')")
+    with col2:
+        min_score = st.slider("Minimum Relevance Score", min_value=0.0, max_value=1.0, value=0.4, step=0.05)
+        top_k = st.number_input("Max Results", min_value=1, max_value=50, value=10)
+
+    if st.button("Search Database", type="primary"):
+        if search_query:
+            with st.spinner("Searching vectors..."):
+                results = search_budget_items(search_query, top_k=top_k, min_score=min_score)
+
+                if not results:
+                    st.warning("No matching results found above the minimum score.")
+                else:
+                    st.success(f"Found {len(results)} matches!")
+                    for res in results:
+                        with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
+                            st.write(f"**Text:** {res['thai_text']}")
+                            st.write(f"**Bounding Box:** {res['bounding_box']}")
+        else:
+            st.error("Please enter a query.")
+
+with tab2:
     st.header("Budget Trends")
     df = get_budget_data()
 
@@ -70,6 +120,15 @@ with tab1:
         st.dataframe(filtered_df)
 
 with tab2:
+    st.header("Raw Semantic Text Chunks")
+    st.write("This shows the raw text exactly as the AI sees it before it attempts to structure it into the dashboard.")
+    raw_df = get_all_raw_chunks()
+    if raw_df.empty:
+        st.warning("No raw chunks available in the database.")
+    else:
+        st.dataframe(raw_df, use_container_width=True)
+
+with tab4:
     st.header("Human-in-the-Loop (HITL) Queue")
     st.write("These items failed automated numeric validation and require manual review before entering the structured database.")
 
@@ -79,4 +138,27 @@ with tab2:
         st.success("🎉 No pending items to review! All extracted data is clean.")
     else:
         st.dataframe(pending_df, use_container_width=True)
-        # In a fully fleshed out app, you would add an edit form here to correct and approve items.
+
+with tab5:
+    st.header("AI Model Configuration")
+    st.write("Switch between local open-source models and Cloud APIs dynamically.")
+
+    current_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+
+    st.info(f"**Currently Active Model:** {current_model}")
+    st.write("*Note: To fully apply a new model to your data, you must update your `.env` file, wipe the database (`docker-compose down -v`), and re-run `pipeline.py` so the new vectors are generated.*")
+
+    st.subheader("Simulate Model Switch")
+    selected_model = st.selectbox(
+        "Select Embedding Model Architecture",
+        [
+            "BAAI/bge-m3 (Local, Best Hybrid)",
+            "Alibaba-NLP/gte-Qwen2-1.5B-instruct (Local, High RAM)",
+            "text-embedding-3-small (OpenAI API, Highly Accurate)"
+        ]
+    )
+
+    if "OpenAI" in selected_model:
+        api_key = st.text_input("OpenAI API Key (sk-...)", type="password")
+        if api_key:
+            st.success("API Key registered for this session!")

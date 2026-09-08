@@ -14,8 +14,19 @@ from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding, Pen
 # Determine which model to load
 MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
 IS_BGE = "bge-m3" in MODEL_NAME.lower()
+IS_OPENAI = "text-embedding" in MODEL_NAME.lower()
 
-if IS_BGE:
+model = None
+openai_client = None
+
+if IS_OPENAI:
+    from openai import OpenAI
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise ValueError("OPENAI_API_KEY environment variable is required when using an OpenAI embedding model.")
+    print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
+    openai_client = OpenAI(api_key=api_key)
+elif IS_BGE:
     print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
     model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
 else:
@@ -233,7 +244,12 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, budget_year=No
     """Helper to generate vectors, run HITL routing, and save to database."""
     texts_to_embed = [item["thai_text"] for item in extracted_data]
 
-    if IS_BGE:
+    if IS_OPENAI:
+        # Request batch embeddings from OpenAI
+        response = openai_client.embeddings.create(input=texts_to_embed, model=MODEL_NAME)
+        dense_vecs = [item.embedding for item in response.data]
+        sparse_vecs = [{}] * len(dense_vecs)
+    elif IS_BGE:
         # BGE-M3 supports both dense and sparse native outputs
         embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
         dense_vecs = embeddings['dense_vecs'].tolist()
