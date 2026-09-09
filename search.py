@@ -2,12 +2,7 @@ import os
 import numpy as np
 from sqlalchemy.orm import joinedload
 from models import SessionLocal, BudgetItem, SemanticEmbedding
-
-# Delay loading the model until search is actually run
-# to prevent Streamlit UI from crashing if API keys are missing on startup.
-def get_model():
-    from pipeline import model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
-    return model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
+from pipeline import get_model
 
 QUERY_EXPANSION_MAP = {
     "human trafficking": "การค้ามนุษย์",
