@@ -205,14 +205,20 @@ with tab6:
         api_key = st.text_input("OpenAI API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
 
         if st.form_submit_button("Save to .env"):
+            import dotenv
             # Clean up the display name to just the actual model identifier
             clean_model_name = selected_model.split(" ")[0]
 
-            # Write to physical file for future terminal runs
-            with open(".env", "w") as f:
-                f.write(f"EMBEDDING_MODEL={clean_model_name}\n")
-                if api_key:
-                    f.write(f"OPENAI_API_KEY={api_key}\n")
+            # Safely write to physical .env file without destroying other variables
+            dotenv_file = dotenv.find_dotenv()
+            if not dotenv_file:
+                # Fallback if no .env exists yet
+                dotenv_file = ".env"
+                open(dotenv_file, 'a').close()
+
+            dotenv.set_key(dotenv_file, "EMBEDDING_MODEL", clean_model_name)
+            if api_key:
+                dotenv.set_key(dotenv_file, "OPENAI_API_KEY", api_key)
 
             # Dynamically update the LIVE Python memory so the Search tab updates instantly
             os.environ["EMBEDDING_MODEL"] = clean_model_name
