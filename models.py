@@ -29,6 +29,7 @@ class RawDocument(Base):
     department_name = Column(String, nullable=True)
     document_type = Column(String, nullable=True)
     extracted_data = Column(JSON, nullable=True) # Full JSON dump of the extracted structure for reference
+    raw_tables = Column(JSON, nullable=True) # Stores the raw Pandas DataFrames from Docling for debugging UI
 
     items = relationship("BudgetItem", back_populates="document")
     pending_items = relationship("PendingReview", back_populates="document")

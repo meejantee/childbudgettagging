@@ -2,7 +2,9 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import os
-from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem
+import json
+import io
+from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument
 from search import search_budget_items
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
@@ -52,13 +54,31 @@ def get_all_raw_chunks():
         "Extracted Numbers": item.numerical_data
     } for item in data])
 
+def get_raw_tables():
+    db = SessionLocal()
+    data = db.query(RawDocument).all()
+    db.close()
+
+    tables_list = []
+    for doc in data:
+        if doc.raw_tables:
+            for t in doc.raw_tables:
+                tables_list.append({
+                    "Doc ID": doc.id,
+                    "Filename": doc.filename,
+                    "Page": t.get("page", "Unknown"),
+                    "table_json": t.get("table_json", "[]")
+                })
+    return tables_list
+
 
 st.title("📊 UNICEF Thailand: Budget Analysis System")
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "🔍 Semantic Search",
     "📈 Data Dashboard",
     "📄 Raw Text Chunks",
+    "📊 Raw Tables",
     "⚠️ HITL Queue",
     "⚙️ AI Settings"
 ])
@@ -124,7 +144,7 @@ with tab2:
 
 with tab3:
     st.header("Raw Semantic Text Chunks")
-    st.write("This shows the raw text exactly as the AI sees it before it attempts to structure it into the dashboard.")
+    st.write("This shows the flattened semantic text chunks exactly as they are fed to the Vector Embedding model.")
     raw_df = get_all_raw_chunks()
     if raw_df.empty:
         st.warning("No raw chunks available in the database.")
@@ -132,6 +152,23 @@ with tab3:
         st.dataframe(raw_df, use_container_width=True)
 
 with tab4:
+    st.header("Step 1 Debugging: Raw Extracted Tables")
+    st.write("This tab shows the exact grid layouts Docling detected *before* it flattened them into text chunks. Use this to verify if PDF columns are bleeding together.")
+
+    tables_list = get_raw_tables()
+    if not tables_list:
+        st.warning("No raw tables found. Make sure you have extracted a PDF with the latest pipeline code.")
+    else:
+        for t in tables_list:
+            with st.expander(f"📄 {t['Filename']} | Page {t['Page']}"):
+                try:
+                    # Wrap json string in io.StringIO to prevent Pandas deprecation warnings
+                    df = pd.read_json(io.StringIO(t['table_json']), orient="records")
+                    st.dataframe(df, use_container_width=True)
+                except Exception as e:
+                    st.error(f"Could not render table: {e}")
+
+with tab5:
     st.header("Human-in-the-Loop (HITL) Queue")
     st.write("These items failed automated numeric validation and require manual review before entering the structured database.")
 
@@ -142,7 +179,7 @@ with tab4:
     else:
         st.dataframe(pending_df, use_container_width=True)
 
-with tab5:
+with tab6:
     st.header("AI Model Configuration")
     st.write("Switch between local open-source models and Cloud APIs dynamically.")
 

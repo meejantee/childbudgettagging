@@ -97,8 +97,9 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
 
     return extracted_data
 
-def extract_tables_from_batch(converter: DocumentConverter, file_path: str, start_page: int, end_page: int, model_name: str, is_openai: bool) -> List[Dict[str, Any]]:
-    """Extracts tables from a specific page range to conserve RAM by creating a temporary PDF."""
+def extract_tables_from_batch(converter: DocumentConverter, file_path: str, start_page: int, end_page: int, model_name: str, is_openai: bool) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Extracts tables from a specific page range to conserve RAM by creating a temporary PDF.
+    Returns: (extracted_chunks, raw_tables_json)"""
     import tempfile
     from PyPDF2 import PdfReader, PdfWriter
 
@@ -109,6 +110,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
         temp_path = temp_pdf.name
 
     extracted_data = []
+    raw_tables_data = []
     try:
         reader = PdfReader(file_path)
         writer = PdfWriter()
@@ -123,13 +125,24 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
         # Convert the chunked temporary PDF
         doc_result = converter.convert(temp_path)
+
+        # 1. Capture Raw Tables for UI Debugging
+        for table in doc_result.document.tables:
+            page_num = next(iter(table.prov)).page_no if table.prov else 1
+            df = table.export_to_dataframe()
+            raw_tables_data.append({
+                "page": start_page + (page_num - 1),
+                "table_json": df.to_json(orient="records")
+            })
+
+        # 2. Extract Semantic Chunks
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=model_name, is_openai=is_openai)
 
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-    return extracted_data
+    return extracted_data, raw_tables_data
 
 def process_file(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 50):
     """
@@ -151,13 +164,15 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         budget_year=budget_year,
         department_name=department,
         document_type=doc_type,
-        extracted_data={} # Can update later if needed
+        extracted_data={}, # Can update later if needed
+        raw_tables=[] # Will populate this during processing
     )
     db.add(raw_doc)
     db.commit()
     db.refresh(raw_doc)
 
     total_extracted = 0
+    all_raw_tables = []
 
     if is_pdf:
         # PDF execution path (RAM safe chunking)
@@ -169,7 +184,8 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         for start_page in range(1, total_pages + 1, chunk_size):
             end_page = min(start_page + chunk_size - 1, total_pages)
 
-            extracted_data = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI)
+            extracted_data, raw_tables = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI)
+            all_raw_tables.extend(raw_tables)
 
             if not extracted_data:
                 continue
@@ -186,6 +202,15 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         # Non-PDF execution path (e.g., Word Docs, Excel) processed directly by docling in one go
         print(f"Non-PDF document detected ({ext}). Processing full document at once...")
         doc_result = converter.convert(file_path)
+
+        for table in doc_result.document.tables:
+            page_num = next(iter(table.prov)).page_no if table.prov else 1
+            df = table.export_to_dataframe()
+            all_raw_tables.append({
+                "page": page_num,
+                "table_json": df.to_json(orient="records")
+            })
+
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
 
         if extracted_data:
@@ -194,6 +219,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             total_extracted += len(extracted_data)
 
         gc.collect()
+
+    # Save the captured raw tables back to the document metadata for UI debugging
+    raw_doc.raw_tables = all_raw_tables
+    db.commit()
 
     print(f"Pipeline completed successfully. {total_extracted} total rows saved to DB.")
     db.close()
