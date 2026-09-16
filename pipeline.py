@@ -51,7 +51,7 @@ def setup_docling_converter() -> DocumentConverter:
         }
     )
 
-def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="BAAI/bge-m3", is_openai=False) -> List[Dict[str, Any]]:
+def extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name="BAAI/bge-m3", is_openai=False) -> List[Dict[str, Any]]:
     """
     Helper to extract and format data from a docling result object using HybridChunker.
     Preserves document hierarchy (headings, table columns) in the chunk text.
@@ -79,6 +79,9 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
         # Get bounding box and page from the first provenance item if available
         bbox = None
         page_num = 1
+        is_table = False
+        table_ref = None
+
         if chunk.meta.doc_items and len(chunk.meta.doc_items) > 0:
             first_item = chunk.meta.doc_items[0]
             if hasattr(first_item, 'prov') and first_item.prov:
@@ -87,13 +90,27 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
                 if hasattr(prov, 'bbox') and prov.bbox:
                     bbox = prov.bbox.model_dump()
 
-        # Extract the rich text (which includes contextualized headers/metadata from Docling)
-        # Apply PyThaiNLP to fix floating vowels and tone marks often corrupted in PDFs
-        semantic_string = thai_normalize(chunk.text)
+            for item in chunk.meta.doc_items:
+                if item.label == "table":
+                    is_table = True
+                    # Grab a reference point to uniquely map this chunk to our cleaned dataframe map
+                    # We can use the item's self ID if available, or just its bbox hash
+                    if hasattr(item, 'get_ref'):
+                        table_ref = item.get_ref().cref
+                    break
+
+        if is_table and table_ref in raw_tables_map:
+            # Safely inject our perfectly cleaned pandas dataframe directly via Markdown!
+            # We still need to normalize the thai text in the tables!
+            semantic_string = thai_normalize(raw_tables_map[table_ref])
+        else:
+            # Extract the rich text (which includes contextualized headers/metadata from Docling)
+            # Apply PyThaiNLP to fix floating vowels and tone marks often corrupted in PDFs
+            semantic_string = thai_normalize(chunk.text)
 
         # Inject Page-Level Context if available (e.g., "หน่วยล้านบาท")
         if page_num in page_contexts:
-            semantic_string += f" | บริบทหน้า: {page_contexts[page_num]}"
+            semantic_string += f"\n| บริบทหน้า: {page_contexts[page_num]}"
 
         if not semantic_string or not semantic_string.strip():
             continue
@@ -107,7 +124,7 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
             "thai_text": semantic_string,
             "numerical_data": found_numbers,
             "bounding_box": bbox,
-            "is_table": any([item.label == "table" for item in chunk.meta.doc_items]) if chunk.meta.doc_items else False
+            "is_table": is_table
         })
 
     return extracted_data
@@ -141,6 +158,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
         # Convert the chunked temporary PDF
         doc_result = converter.convert(temp_path)
 
+        raw_tables_map = {}
         # 1. Capture and Normalize Raw Tables for UI Debugging & Extraction
         for table in doc_result.document.tables:
             page_num = next(iter(table.prov)).page_no if table.prov else 1
@@ -187,17 +205,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
-        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=model_name, is_openai=is_openai)
-
-        # We override table chunk texts with our cleaned, markdown-rendered tables
-        table_idx = 0
-        for item in extracted_data:
-            if item["is_table"] and table_idx < len(raw_tables_data):
-                # parse the json to a dataframe then to markdown for cleaner semantic representation
-                import json
-                clean_df = pd.DataFrame(json.loads(raw_tables_data[table_idx]["table_json"]))
-                item["thai_text"] = clean_df.to_markdown(index=False)
-                table_idx += 1
+        extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name=model_name, is_openai=is_openai)
 
     finally:
         if os.path.exists(temp_path):
@@ -264,6 +272,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         print(f"Non-PDF document detected ({ext}). Processing full document at once...")
         doc_result = converter.convert(file_path)
 
+        raw_tables_map = {}
         for table in doc_result.document.tables:
             page_num = next(iter(table.prov)).page_no if table.prov else 1
             df = table.export_to_dataframe()
@@ -303,17 +312,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                 "table_json": df.to_json(orient="records")
             })
 
-        extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
+            if hasattr(table, 'get_ref'):
+                raw_tables_map[table.get_ref().cref] = df.to_markdown(index=False)
 
-        # We override table chunk texts with our cleaned, markdown-rendered tables
-        table_idx = 0
-        for item in extracted_data:
-            if item["is_table"] and table_idx < len(all_raw_tables):
-                # parse the json to a dataframe then to markdown for cleaner semantic representation
-                import json
-                clean_df = pd.DataFrame(json.loads(all_raw_tables[table_idx]["table_json"]))
-                item["thai_text"] = clean_df.to_markdown(index=False)
-                table_idx += 1
+        extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
 
         if extracted_data:
             print(f"Extracted {len(extracted_data)} chunks. Generating dense and sparse embeddings...")

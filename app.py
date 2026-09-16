@@ -294,14 +294,24 @@ with tab6:
     st.write("Use this form to dynamically update your local `.env` file for the next time you run the backend.")
 
     with st.form("env_form"):
+        # Determine current index
+        idx = 0
+        if "gte-qwen2" in current_model.lower():
+            idx = 1
+        elif "small" in current_model.lower():
+            idx = 2
+        elif "large" in current_model.lower():
+            idx = 3
+
         selected_model = st.selectbox(
             "Select Embedding Model Architecture",
             [
                 "BAAI/bge-m3",
                 "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
-                "text-embedding-3-small"
+                "text-embedding-3-small",
+                "text-embedding-3-large (Recommended API)"
             ],
-            index=0 if "bge" in current_model.lower() else (2 if "text-embedding" in current_model.lower() else 1)
+            index=idx
         )
 
         api_key = st.text_input("OpenAI API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))

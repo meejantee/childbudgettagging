@@ -24,8 +24,19 @@ def expand_query(query: str) -> str:
             expanded += f" {thai_term}"
     return expanded
 
+import streamlit as st
+
+@st.cache_resource
+def get_cached_model(model_name: str):
+    """Caches the heavy embedding model to prevent reloading on every search query."""
+    return get_model()
+
 def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
-    model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
+    # Retrieve current env model
+    current_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+
+    # Load model using Streamlit cache so we don't reload multi-GB files on every query
+    model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_cached_model(current_model)
 
     expanded_query = expand_query(query)
 
