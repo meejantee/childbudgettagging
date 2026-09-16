@@ -9,6 +9,7 @@ from docling.datamodel.pipeline_options import PdfPipelineOptions, TableFormerMo
 from docling.chunking import HybridChunker
 from FlagEmbedding import BGEM3FlagModel
 from sentence_transformers import SentenceTransformer
+from pythainlp.util import normalize as thai_normalize
 from models import SessionLocal, RawDocument, BudgetItem, SemanticEmbedding, PendingReview, BudgetLineItem
 
 def get_model():
@@ -62,6 +63,15 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
     tokenizer_name = model_name if not is_openai else "sentence-transformers/all-MiniLM-L6-v2"
     chunker = HybridChunker(tokenizer=tokenizer_name)
 
+    # Capture Page-Level Metadata Context (e.g. Unit: Millions of Baht)
+    # This solves the issue of floating text outside the bounding boxes of the tables.
+    page_contexts = {}
+    for text_item in doc_result.document.texts:
+        if "หน่วย" in text_item.text or "ล้านบาท" in text_item.text:
+            prov = next(iter(text_item.prov)) if text_item.prov else None
+            if prov:
+                page_contexts[prov.page_no] = text_item.text.strip()
+
     # Generate enriched chunks from the full document
     chunk_iter = chunker.chunk(doc_result.document)
 
@@ -78,7 +88,12 @@ def extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name="
                     bbox = prov.bbox.model_dump()
 
         # Extract the rich text (which includes contextualized headers/metadata from Docling)
-        semantic_string = chunk.text
+        # Apply PyThaiNLP to fix floating vowels and tone marks often corrupted in PDFs
+        semantic_string = thai_normalize(chunk.text)
+
+        # Inject Page-Level Context if available (e.g., "หน่วยล้านบาท")
+        if page_num in page_contexts:
+            semantic_string += f" | บริบทหน้า: {page_contexts[page_num]}"
 
         if not semantic_string or not semantic_string.strip():
             continue
@@ -126,16 +141,52 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
         # Convert the chunked temporary PDF
         doc_result = converter.convert(temp_path)
 
-        # 1. Capture Raw Tables for UI Debugging
+        # 1. Capture and Normalize Raw Tables for UI Debugging & Extraction
         for table in doc_result.document.tables:
             page_num = next(iter(table.prov)).page_no if table.prov else 1
             df = table.export_to_dataframe()
+
+            # Post-Processing: Fix the "smashed newline" issue
+            # If cells contain "\n", they are likely visually distinct rows merged by Docling's bounding box
+            # We explode these to prevent "90 -" style squashing.
+
+            # 1. Convert cells with newlines into lists
+            for col in df.columns:
+                df[col] = df[col].astype(str).apply(lambda x: x.split('\n') if '\n' in x else x)
+
+            # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
+            import numpy as np
+            def pad_row_lists(row):
+                max_len = 1
+                for val in row:
+                    if isinstance(val, list):
+                        max_len = max(max_len, len(val))
+                padded_row = []
+                for val in row:
+                    if isinstance(val, list):
+                        padded_row.append(val + [np.nan] * (max_len - len(val)))
+                    else:
+                        padded_row.append([val] * max_len)
+                return pd.Series(padded_row, index=row.index)
+
+            # 3. Apply padding and explode lists into separate rows
+            df = df.apply(pad_row_lists, axis=1)
+            df = df.explode(list(df.columns)).reset_index(drop=True)
+
+            # 4. Targeted Forward Fill: Only fill the first 2 hierarchy columns (e.g. Strategy, Sub-Strategy)
+            # This prevents the 'Plan' or 'Budget' columns from bleeding downwards into empty rows.
+            if len(df.columns) >= 2:
+                df.iloc[:, :2] = df.iloc[:, :2].ffill()
+
             raw_tables_data.append({
                 "page": start_page + (page_num - 1),
                 "table_json": df.to_json(orient="records")
             })
 
-        # 2. Extract Semantic Chunks
+            # Re-inject the cleaned Pandas table back into the Docling object so HybridChunker uses it
+            table.data = df.values.tolist()
+
+        # 2. Extract Semantic Chunks from the now-cleaned Docling object
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=model_name, is_openai=is_openai)
 
     finally:
@@ -206,10 +257,42 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         for table in doc_result.document.tables:
             page_num = next(iter(table.prov)).page_no if table.prov else 1
             df = table.export_to_dataframe()
+
+            # Post-Processing: Fix the "smashed newline" issue
+            # 1. Convert cells with newlines into lists
+            for col in df.columns:
+                df[col] = df[col].astype(str).apply(lambda x: x.split('\n') if '\n' in x else x)
+
+            # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
+            import numpy as np
+            def pad_row_lists(row):
+                max_len = 1
+                for val in row:
+                    if isinstance(val, list):
+                        max_len = max(max_len, len(val))
+                padded_row = []
+                for val in row:
+                    if isinstance(val, list):
+                        padded_row.append(val + [np.nan] * (max_len - len(val)))
+                    else:
+                        padded_row.append([val] * max_len)
+                return pd.Series(padded_row, index=row.index)
+
+            # 3. Apply padding and explode lists into separate rows
+            df = df.apply(pad_row_lists, axis=1)
+            df = df.explode(list(df.columns)).reset_index(drop=True)
+
+            # 4. Targeted Forward Fill
+            if len(df.columns) >= 2:
+                df.iloc[:, :2] = df.iloc[:, :2].ffill()
+
             all_raw_tables.append({
                 "page": page_num,
                 "table_json": df.to_json(orient="records")
             })
+
+            # Re-inject the cleaned Pandas table
+            table.data = df.values.tolist()
 
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
 
