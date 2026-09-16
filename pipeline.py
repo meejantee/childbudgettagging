@@ -150,9 +150,11 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             # If cells contain "\n", they are likely visually distinct rows merged by Docling's bounding box
             # We explode these to prevent "90 -" style squashing.
 
-            # 1. Convert cells with newlines into lists
+            # 1. Convert cells with newlines into lists (preserving NaNs)
             for col in df.columns:
-                df[col] = df[col].astype(str).apply(lambda x: x.split('\n') if '\n' in x else x)
+                df[col] = df[col].apply(
+                    lambda x: str(x).split('\n') if pd.notna(x) and '\n' in str(x) else x
+                )
 
             # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
             import numpy as np
@@ -183,11 +185,19 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 "table_json": df.to_json(orient="records")
             })
 
-            # Re-inject the cleaned Pandas table back into the Docling object so HybridChunker uses it
-            table.data = df.values.tolist()
-
+        # 2. Extract Semantic Chunks from the now-cleaned Docling object
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=model_name, is_openai=is_openai)
+
+        # We override table chunk texts with our cleaned, markdown-rendered tables
+        table_idx = 0
+        for item in extracted_data:
+            if item["is_table"] and table_idx < len(raw_tables_data):
+                # parse the json to a dataframe then to markdown for cleaner semantic representation
+                import json
+                clean_df = pd.DataFrame(json.loads(raw_tables_data[table_idx]["table_json"]))
+                item["thai_text"] = clean_df.to_markdown(index=False)
+                table_idx += 1
 
     finally:
         if os.path.exists(temp_path):
@@ -259,9 +269,11 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             df = table.export_to_dataframe()
 
             # Post-Processing: Fix the "smashed newline" issue
-            # 1. Convert cells with newlines into lists
+            # 1. Convert cells with newlines into lists (preserving NaNs)
             for col in df.columns:
-                df[col] = df[col].astype(str).apply(lambda x: x.split('\n') if '\n' in x else x)
+                df[col] = df[col].apply(
+                    lambda x: str(x).split('\n') if pd.notna(x) and '\n' in str(x) else x
+                )
 
             # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
             import numpy as np
@@ -291,10 +303,17 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                 "table_json": df.to_json(orient="records")
             })
 
-            # Re-inject the cleaned Pandas table
-            table.data = df.values.tolist()
-
         extracted_data = extract_chunks_from_docling_result(doc_result, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
+
+        # We override table chunk texts with our cleaned, markdown-rendered tables
+        table_idx = 0
+        for item in extracted_data:
+            if item["is_table"] and table_idx < len(all_raw_tables):
+                # parse the json to a dataframe then to markdown for cleaner semantic representation
+                import json
+                clean_df = pd.DataFrame(json.loads(all_raw_tables[table_idx]["table_json"]))
+                item["thai_text"] = clean_df.to_markdown(index=False)
+                table_idx += 1
 
         if extracted_data:
             print(f"Extracted {len(extracted_data)} chunks. Generating dense and sparse embeddings...")
