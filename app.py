@@ -4,8 +4,11 @@ import plotly.express as px
 import os
 import json
 import io
+import time
+import tempfile
 from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument
 from search import search_budget_items
+from pipeline import process_file
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
 
@@ -74,7 +77,8 @@ def get_raw_tables():
 
 st.title("📊 UNICEF Thailand: Budget Analysis System")
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab0, tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    "📂 Upload & Process",
     "🔍 Semantic Search",
     "📈 Data Dashboard",
     "📄 Raw Text Chunks",
@@ -82,6 +86,104 @@ tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
     "⚠️ HITL Queue",
     "⚙️ AI Settings"
 ])
+
+with tab0:
+    st.header("Ingest New Budget Document")
+    st.write("Upload a PDF or Word document to parse, clean, and embed into the vector database.")
+
+    with st.form("upload_form"):
+        uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
+        with col2:
+            ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
+        with col3:
+            doc_type = st.text_input("Document Type", value="Annual Budget Plan")
+
+        chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
+
+        submitted = st.form_submit_button("Start Processing Pipeline")
+
+    if submitted:
+        if uploaded_file is not None:
+            # Save uploaded file to temp location
+            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{uploaded_file.name.split('.')[-1]}") as tmp_file:
+                tmp_file.write(uploaded_file.getvalue())
+                tmp_path = tmp_file.name
+
+            st.info(f"File saved to {tmp_path}. Starting intensive processing...")
+
+            # Setup timer placeholder
+            timer_placeholder = st.empty()
+            status_placeholder = st.empty()
+
+            start_time = time.time()
+
+            import threading
+
+            class PipelineThread(threading.Thread):
+                def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
+                    super().__init__()
+                    self.file_path = file_path
+                    self.budget_year = budget_year
+                    self.department = department
+                    self.doc_type = doc_type
+                    self.chunk_size = chunk_size
+                    self.exception = None
+                    self.success = False
+
+                def run(self):
+                    try:
+                        process_file(
+                            self.file_path,
+                            budget_year=self.budget_year,
+                            department=self.department,
+                            doc_type=self.doc_type,
+                            chunk_size=self.chunk_size
+                        )
+                        self.success = True
+                    except Exception as e:
+                        self.exception = e
+
+            pipeline_thread = PipelineThread(
+                file_path=tmp_path,
+                budget_year=int(budget_year),
+                department=ministry,
+                doc_type=doc_type,
+                chunk_size=int(chunk_size)
+            )
+
+            pipeline_thread.start()
+
+            while pipeline_thread.is_alive():
+                elapsed = int(time.time() - start_time)
+                mins, secs = divmod(elapsed, 60)
+                hours, mins = divmod(mins, 60)
+                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+
+                timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU, or 10-20 minutes on an RTX 4090 GPU.*")
+                time.sleep(1)
+
+            timer_placeholder.empty()
+
+            if pipeline_thread.success:
+                end_time = time.time()
+                elapsed = int(end_time - start_time)
+                mins, secs = divmod(elapsed, 60)
+                hours, mins = divmod(mins, 60)
+                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+
+                st.success(f"✅ Pipeline completed successfully in {time_str}!")
+                st.info("You can now browse the results in the other tabs.")
+            else:
+                st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
+
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        else:
+            st.warning("Please upload a file first.")
 
 with tab1:
     st.header("Search Budget Policies (English or Thai)")
