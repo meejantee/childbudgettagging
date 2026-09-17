@@ -303,23 +303,32 @@ with tab6:
         elif "large" in current_model.lower():
             idx = 3
 
-        selected_model = st.selectbox(
-            "Select Embedding Model Architecture",
-            [
-                "BAAI/bge-m3",
-                "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
-                "text-embedding-3-small",
-                "text-embedding-3-large (Recommended API)"
-            ],
-            index=idx
-        )
+        col1, col2 = st.columns(2)
+        with col1:
+            selected_model = st.selectbox(
+                "Select Embedding Model Architecture",
+                [
+                    "BAAI/bge-m3",
+                    "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                    "text-embedding-3-small",
+                    "text-embedding-3-large (Recommended API)",
+                    "custom-api-model"
+                ],
+                index=idx
+            )
 
-        api_key = st.text_input("OpenAI API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+            custom_model = st.text_input("Custom Model Name (if using custom-api-model)", value=os.getenv("CUSTOM_API_MODEL", ""))
+
+        with col2:
+            api_key = st.text_input("API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+            base_url = st.text_input("API Base URL (e.g. http://localhost:11434/v1 for Ollama/vLLM)", value=os.getenv("OPENAI_BASE_URL", ""))
 
         if st.form_submit_button("Save to .env"):
             import dotenv
             # Clean up the display name to just the actual model identifier
             clean_model_name = selected_model.split(" ")[0]
+            if clean_model_name == "custom-api-model" and custom_model:
+                clean_model_name = custom_model
 
             # Safely write to physical .env file without destroying other variables
             dotenv_file = dotenv.find_dotenv()
@@ -329,13 +338,22 @@ with tab6:
                 open(dotenv_file, 'a').close()
 
             dotenv.set_key(dotenv_file, "EMBEDDING_MODEL", clean_model_name)
+
             if api_key:
                 dotenv.set_key(dotenv_file, "OPENAI_API_KEY", api_key)
+            if base_url:
+                dotenv.set_key(dotenv_file, "OPENAI_BASE_URL", base_url)
+            elif "OPENAI_BASE_URL" in os.environ:
+                dotenv.unset_key(dotenv_file, "OPENAI_BASE_URL")
 
             # Dynamically update the LIVE Python memory so the Search tab updates instantly
             os.environ["EMBEDDING_MODEL"] = clean_model_name
             if api_key:
                 os.environ["OPENAI_API_KEY"] = api_key
+            if base_url:
+                os.environ["OPENAI_BASE_URL"] = base_url
+            else:
+                os.environ.pop("OPENAI_BASE_URL", None)
 
             st.toast("Settings Saved! Restarting UI...")
             st.rerun() # Forces Streamlit to instantly reload the app with the new environment variables

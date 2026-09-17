@@ -16,19 +16,31 @@ def get_model():
     """Dynamically loads the model based on current os.environ settings."""
     MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
     IS_BGE = "bge-m3" in MODEL_NAME.lower()
-    IS_OPENAI = "text-embedding" in MODEL_NAME.lower()
+    # Check if the model is an API (OpenAI compatible) either by name or if a base URL is provided
+    IS_OPENAI_COMPATIBLE = "text-embedding" in MODEL_NAME.lower() or os.getenv("OPENAI_BASE_URL") is not None
 
     model = None
     openai_client = None
 
-    if IS_OPENAI:
+    if IS_OPENAI_COMPATIBLE:
         from openai import OpenAI
         api_key = os.getenv("OPENAI_API_KEY")
+        base_url = os.getenv("OPENAI_BASE_URL")
+
+        # If no key but using a custom endpoint (like Ollama), use a dummy key
+        if not api_key and base_url:
+            api_key = "dummy-key-for-local"
+
         if not api_key:
             print("WARNING: OPENAI_API_KEY is not set. You will not be able to generate embeddings.")
         else:
-            print(f"Connecting to OpenAI API for model: {MODEL_NAME}")
-            openai_client = OpenAI(api_key=api_key)
+            print(f"Connecting to OpenAI-compatible API for model: {MODEL_NAME}")
+            client_args = {"api_key": api_key}
+            if base_url:
+                print(f"Using Custom Base URL: {base_url}")
+                client_args["base_url"] = base_url
+
+            openai_client = OpenAI(**client_args)
     elif IS_BGE:
         print(f"Loading BGEM3FlagModel: {MODEL_NAME} (this may take a moment...)")
         model = BGEM3FlagModel(MODEL_NAME, use_fp16=True)
@@ -37,7 +49,7 @@ def get_model():
         # trust_remote_code=True is often required for new Qwen-based GTE models
         model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
 
-    return model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME
+    return model, IS_BGE, IS_OPENAI_COMPATIBLE, openai_client, MODEL_NAME
 
 def setup_docling_converter() -> DocumentConverter:
     """Configures Docling to explicitly use TableFormer for strict grid parsing."""
