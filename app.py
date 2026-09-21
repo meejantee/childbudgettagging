@@ -205,7 +205,8 @@ with tab0:
         if "pipeline_thread" not in st.session_state:
             # We must use a predictable persistent temp file path based on the filename
             # so the pipeline's resume logic can identify it properly.
-            safe_filename = st.session_state.uploaded_file.name.replace(" ", "_")
+            # Using basename to prevent path traversal risks
+            safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
             tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
 
             with open(tmp_path, "wb") as f:
@@ -227,7 +228,7 @@ with tab0:
         pipeline_thread = st.session_state.pipeline_thread
 
         # UI Loop
-        while pipeline_thread.is_alive():
+        if pipeline_thread.is_alive():
             if st.session_state.get("stop_requested"):
                 pipeline_thread.stop_event.set()
                 timer_placeholder.warning("⏳ Halting... Please wait for the current chunk to finish saving to database.")
@@ -239,8 +240,9 @@ with tab0:
                 timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU.*")
 
             time.sleep(1)
+            st.rerun() # Yield control back to Streamlit to allow UI interaction and polling
 
-        # Clean up UI post-processing
+        # Clean up UI post-processing (thread has finished)
         timer_placeholder.empty()
         stop_button_placeholder.empty()
 

@@ -447,11 +447,21 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             # Simple heuristic for Thai Budgets: assume the last large number is the budget amount
             # Remove commas and parse
             raw_num_str = numbers[-1].replace(',', '')
-            budget_amount = float(raw_num_str)
+            raw_budget_val = float(raw_num_str)
+
+            # Check for Unit Modifiers in the text block (e.g. ล้านบาท = Millions)
+            # This is crucial because Thai budgets often abbreviate 5,500,000 as just "5.5"
+            multiplier = 1.0
+            text_lower = thai_text.replace(" ", "")
+
+            if "ล้านบาท" in text_lower or "หน่วย:ล้าน" in text_lower or "หน่วยล้าน" in text_lower:
+                multiplier = 1000000.0
+
+            budget_amount = raw_budget_val * multiplier
 
             # Additional validation: Budget amounts are usually large
             if budget_amount < 1000:
-                raise ValueError("Budget amount too low, likely parsed wrong column")
+                raise ValueError(f"Calculated budget amount ({budget_amount}) too low, likely parsed wrong column")
 
             # Valid structured item!
             structured_item = BudgetLineItem(
