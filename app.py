@@ -28,8 +28,9 @@ def get_budget_data():
     } for item in data])
 
 def get_pending_reviews():
+    from sqlalchemy.orm import joinedload
     db = SessionLocal()
-    data = db.query(PendingReview).all()
+    data = db.query(PendingReview).options(joinedload(PendingReview.document)).all()
 
     if not data:
         db.close()
@@ -51,24 +52,28 @@ def get_pending_reviews():
     return results
 
 def get_all_raw_chunks(doc_id=None):
+    from sqlalchemy.orm import joinedload
     db = SessionLocal()
-    query = db.query(BudgetItem)
+    query = db.query(BudgetItem).options(joinedload(BudgetItem.document))
     if doc_id:
         query = query.filter(BudgetItem.document_id == doc_id)
 
     data = query.limit(500).all() # Bump limit slightly since it's filterable now
-    db.close()
 
     if not data:
+        db.close()
         return pd.DataFrame()
 
-    return pd.DataFrame([{
+    result = pd.DataFrame([{
         "ID": item.id,
         "Filename": item.document.filename if item.document else "Unknown",
         "Page": item.page_number,
         "Semantic Text Chunk": item.thai_text,
         "Extracted Numbers": item.numerical_data
     } for item in data])
+
+    db.close()
+    return result
 
 def get_document_list():
     db = SessionLocal()
@@ -115,36 +120,36 @@ with tab0:
         st.session_state.processing = False
 
     if not st.session_state.processing:
-        with st.form("upload_form"):
-            uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+        if "upload_meta" not in st.session_state:
+            with st.form("upload_form"):
+                uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
 
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
-            with col2:
-                ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
-            with col3:
-                doc_type = st.text_input("Document Type", value="Annual Budget Plan")
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
+                with col2:
+                    ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
+                with col3:
+                    doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
-            chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
+                chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
 
-            submitted = st.form_submit_button("Review & Start Processing")
+                submitted = st.form_submit_button("Review & Start Processing")
 
-        if submitted:
-            if uploaded_file is not None:
-                st.session_state.upload_meta = {
-                    "budget_year": budget_year,
-                    "ministry": ministry,
-                    "doc_type": doc_type,
-                    "chunk_size": chunk_size
-                }
-                st.session_state.uploaded_file = uploaded_file
-                st.rerun()
-            else:
-                st.warning("Please upload a file first.")
-
-        # Show confirmation dialog if data exists
-        if "upload_meta" in st.session_state and not st.session_state.processing:
+            if submitted:
+                if uploaded_file is not None:
+                    st.session_state.upload_meta = {
+                        "budget_year": budget_year,
+                        "ministry": ministry,
+                        "doc_type": doc_type,
+                        "chunk_size": chunk_size
+                    }
+                    st.session_state.uploaded_file = uploaded_file
+                    st.rerun()
+                else:
+                    st.warning("Please upload a file first.")
+        else:
+            # Show confirmation dialog if data exists
             st.warning("⚠️ **Review your configuration before starting**")
             st.write(f"**File:** {st.session_state.uploaded_file.name}")
             st.write(f"**Year:** {st.session_state.upload_meta['budget_year']}")
@@ -162,7 +167,6 @@ with tab0:
                     del st.session_state.uploaded_file
                     st.rerun()
 
-    # Only render this block if we have officially confirmed and started processing
     if st.session_state.processing:
         st.info("Pipeline is locked and running. Upload form hidden to prevent duplicates.")
 
@@ -239,8 +243,8 @@ with tab0:
                 time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
                 timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU.*")
 
-            time.sleep(1)
-            st.rerun() # Yield control back to Streamlit to allow UI interaction and polling
+            from streamlit_autorefresh import st_autorefresh
+            st_autorefresh(interval=1000, key="timer_refresh")
 
         # Clean up UI post-processing (thread has finished)
         timer_placeholder.empty()
@@ -395,11 +399,12 @@ with tab5:
                     st.write("Provide manual corrections to save to the structured dashboard:")
                     col1, col2 = st.columns(2)
                     with col1:
-                        new_budget = st.number_input("Correct Budget Amount (Baht)", value=0.0, step=1000.0)
-                        new_ministry = st.text_input("Ministry", value="Unknown")
+                        # Forms with multiple instances must have unique keys for all inputs in Streamlit
+                        new_budget = st.number_input("Correct Budget Amount (Baht)", value=0.0, step=1000.0, key=f"budget_{item['id']}")
+                        new_ministry = st.text_input("Ministry", value="Unknown", key=f"ministry_{item['id']}")
                     with col2:
-                        new_year = st.number_input("Fiscal Year", value=2567, step=1)
-                        new_plan = st.text_input("Strategic Plan", value="Manual Entry")
+                        new_year = st.number_input("Fiscal Year", value=2567, step=1, key=f"year_{item['id']}")
+                        new_plan = st.text_input("Strategic Plan", value="Manual Entry", key=f"plan_{item['id']}")
 
                     col_submit, col_delete = st.columns(2)
                     with col_submit:

@@ -239,7 +239,9 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 "table_html": table.export_to_html()
             })
 
-        # 2. Extract Semantic Chunks from the now-cleaned Docling object
+            if hasattr(table, 'get_ref'):
+                raw_tables_map[table.get_ref().cref] = df.to_markdown(index=False)
+
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
         extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name=model_name, is_openai=is_openai)
 
