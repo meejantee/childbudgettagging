@@ -91,99 +91,162 @@ with tab0:
     st.header("Ingest New Budget Document")
     st.write("Upload a PDF or Word document to parse, clean, and embed into the vector database.")
 
-    with st.form("upload_form"):
-        uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+    if "processing" not in st.session_state:
+        st.session_state.processing = False
 
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
-        with col2:
-            ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
-        with col3:
-            doc_type = st.text_input("Document Type", value="Annual Budget Plan")
+    if not st.session_state.processing:
+        with st.form("upload_form"):
+            uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
 
-        chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
+            with col2:
+                ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
+            with col3:
+                doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
-        submitted = st.form_submit_button("Start Processing Pipeline")
+            chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
 
-    if submitted:
-        if uploaded_file is not None:
-            # Save uploaded file to temp location
-            with tempfile.NamedTemporaryFile(delete=False, suffix=f".{uploaded_file.name.split('.')[-1]}") as tmp_file:
-                tmp_file.write(uploaded_file.getvalue())
-                tmp_path = tmp_file.name
+            submitted = st.form_submit_button("Review & Start Processing")
 
-            st.info(f"File saved to {tmp_path}. Starting intensive processing...")
+        if submitted:
+            if uploaded_file is not None:
+                st.session_state.upload_meta = {
+                    "budget_year": budget_year,
+                    "ministry": ministry,
+                    "doc_type": doc_type,
+                    "chunk_size": chunk_size
+                }
+                st.session_state.uploaded_file = uploaded_file
+                st.rerun()
+            else:
+                st.warning("Please upload a file first.")
 
-            # Setup timer placeholder
-            timer_placeholder = st.empty()
-            status_placeholder = st.empty()
+        # Show confirmation dialog if data exists
+        if "upload_meta" in st.session_state and not st.session_state.processing:
+            st.warning("⚠️ **Review your configuration before starting**")
+            st.write(f"**File:** {st.session_state.uploaded_file.name}")
+            st.write(f"**Year:** {st.session_state.upload_meta['budget_year']}")
+            st.write(f"**Ministry:** {st.session_state.upload_meta['ministry']}")
+            st.write(f"**Type:** {st.session_state.upload_meta['doc_type']}")
 
-            start_time = time.time()
+            col_a, col_b = st.columns(2)
+            with col_a:
+                if st.button("✅ Confirm & Start Pipeline", type="primary"):
+                    st.session_state.processing = True
+                    st.rerun()
+            with col_b:
+                if st.button("❌ Cancel"):
+                    del st.session_state.upload_meta
+                    del st.session_state.uploaded_file
+                    st.rerun()
 
-            import threading
+    # Only render this block if we have officially confirmed and started processing
+    if st.session_state.processing:
+        st.info("Pipeline is locked and running. Upload form hidden to prevent duplicates.")
 
-            class PipelineThread(threading.Thread):
-                def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
-                    super().__init__()
-                    self.file_path = file_path
-                    self.budget_year = budget_year
-                    self.department = department
-                    self.doc_type = doc_type
-                    self.chunk_size = chunk_size
-                    self.exception = None
-                    self.success = False
+        stop_button_placeholder = st.empty()
+        timer_placeholder = st.empty()
 
-                def run(self):
-                    try:
-                        process_file(
-                            self.file_path,
-                            budget_year=self.budget_year,
-                            department=self.department,
-                            doc_type=self.doc_type,
-                            chunk_size=self.chunk_size
-                        )
-                        self.success = True
-                    except Exception as e:
-                        self.exception = e
+        if stop_button_placeholder.button("🛑 Stop Processing Early (Safe Halt)"):
+            st.session_state.stop_requested = True
+            st.toast("Stop requested! Will halt after current chunk completes...")
 
-            pipeline_thread = PipelineThread(
+        import threading
+
+        class PipelineThread(threading.Thread):
+            def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
+                super().__init__()
+                self.file_path = file_path
+                self.budget_year = budget_year
+                self.department = department
+                self.doc_type = doc_type
+                self.chunk_size = chunk_size
+                self.exception = None
+                self.success = False
+                self.stop_event = threading.Event()
+
+            def run(self):
+                try:
+                    process_file(
+                        self.file_path,
+                        budget_year=self.budget_year,
+                        department=self.department,
+                        doc_type=self.doc_type,
+                        chunk_size=self.chunk_size,
+                        stop_event=self.stop_event
+                    )
+                    self.success = True
+                except Exception as e:
+                    self.exception = e
+
+        # Only start the thread if it hasn't been started yet
+        if "pipeline_thread" not in st.session_state:
+            # We must use a predictable persistent temp file path based on the filename
+            # so the pipeline's resume logic can identify it properly.
+            safe_filename = st.session_state.uploaded_file.name.replace(" ", "_")
+            tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
+
+            with open(tmp_path, "wb") as f:
+                f.write(st.session_state.uploaded_file.getvalue())
+
+            st.session_state.pipeline_thread = PipelineThread(
                 file_path=tmp_path,
-                budget_year=int(budget_year),
-                department=ministry,
-                doc_type=doc_type,
-                chunk_size=int(chunk_size)
+                budget_year=int(st.session_state.upload_meta['budget_year']),
+                department=st.session_state.upload_meta['ministry'],
+                doc_type=st.session_state.upload_meta['doc_type'],
+                chunk_size=int(st.session_state.upload_meta['chunk_size'])
             )
+            st.session_state.start_time = time.time()
+            st.session_state.stop_requested = False
+            st.session_state.tmp_path = tmp_path
 
-            pipeline_thread.start()
+            st.session_state.pipeline_thread.start()
 
-            while pipeline_thread.is_alive():
-                elapsed = int(time.time() - start_time)
+        pipeline_thread = st.session_state.pipeline_thread
+
+        # UI Loop
+        while pipeline_thread.is_alive():
+            if st.session_state.get("stop_requested"):
+                pipeline_thread.stop_event.set()
+                timer_placeholder.warning("⏳ Halting... Please wait for the current chunk to finish saving to database.")
+            else:
+                elapsed = int(time.time() - st.session_state.start_time)
                 mins, secs = divmod(elapsed, 60)
                 hours, mins = divmod(mins, 60)
                 time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+                timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU.*")
 
-                timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU, or 10-20 minutes on an RTX 4090 GPU.*")
-                time.sleep(1)
+            time.sleep(1)
 
-            timer_placeholder.empty()
+        # Clean up UI post-processing
+        timer_placeholder.empty()
+        stop_button_placeholder.empty()
 
-            if pipeline_thread.success:
+        if pipeline_thread.success:
+            if st.session_state.get("stop_requested"):
+                st.warning("⚠️ Processing stopped early. You can upload the same file again later to resume progress.")
+            else:
                 end_time = time.time()
-                elapsed = int(end_time - start_time)
+                elapsed = int(end_time - st.session_state.start_time)
                 mins, secs = divmod(elapsed, 60)
                 hours, mins = divmod(mins, 60)
                 time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
 
                 st.success(f"✅ Pipeline completed successfully in {time_str}!")
                 st.info("You can now browse the results in the other tabs.")
-            else:
-                st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
-
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
         else:
-            st.warning("Please upload a file first.")
+            st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
+
+        if os.path.exists(st.session_state.tmp_path):
+            os.remove(st.session_state.tmp_path)
+
+        # Reset State
+        if st.button("Process Another Document"):
+            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_thread", "start_time", "stop_requested", "tmp_path"]:
+                st.session_state.pop(key, None)
+            st.rerun()
 
 with tab1:
     st.header("Search Budget Policies (English or Thai)")

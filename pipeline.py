@@ -225,10 +225,11 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
     return extracted_data, raw_tables_data
 
-def process_file(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 50):
+def process_file(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 50, stop_event=None):
     """
     Main pipeline to extract data using docling, embed dense/sparse vectors, and save to DB.
     Automatically handles PDF (with memory-safe batching) and Word documents.
+    Supports resuming interrupted PDF processing via filename matching.
     """
     model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
 
@@ -236,24 +237,47 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
     converter = setup_docling_converter()
 
     # Check file extension
-    _, ext = os.path.splitext(file_path.lower())
+    filename = os.path.basename(file_path)
+    _, ext = os.path.splitext(filename.lower())
     is_pdf = ext == '.pdf'
 
-    # 1. Save Raw Document metadata
-    raw_doc = RawDocument(
-        filename=os.path.basename(file_path),
-        budget_year=budget_year,
-        department_name=department,
-        document_type=doc_type,
-        extracted_data={}, # Can update later if needed
-        raw_tables=[] # Will populate this during processing
-    )
-    db.add(raw_doc)
-    db.commit()
-    db.refresh(raw_doc)
+    # 1. Check for existing document to resume
+    existing_doc = db.query(RawDocument).filter(RawDocument.filename == filename).first()
+
+    resume_start_page = 1
+
+    if existing_doc and is_pdf:
+        raw_doc = existing_doc
+        print(f"Found existing document: {filename}. Checking progress...")
+
+        # Find the max page processed so far for this document
+        from sqlalchemy import func
+        max_page = db.query(func.max(BudgetItem.page_number)).filter(BudgetItem.document_id == raw_doc.id).scalar()
+
+        if max_page:
+            # Resume from the next chunk boundary
+            resume_start_page = ((max_page // chunk_size) * chunk_size) + 1
+            print(f"Resuming processing from page {resume_start_page}...")
+        else:
+            print("No extracted items found. Starting from page 1.")
+
+        all_raw_tables = raw_doc.raw_tables or []
+    else:
+        # Save new Raw Document metadata
+        raw_doc = RawDocument(
+            filename=filename,
+            budget_year=budget_year,
+            department_name=department,
+            document_type=doc_type,
+            extracted_data={},
+            raw_tables=[]
+        )
+        db.add(raw_doc)
+        db.commit()
+        db.refresh(raw_doc)
+        all_raw_tables = []
 
     total_extracted = 0
-    all_raw_tables = []
 
     if is_pdf:
         # PDF execution path (RAM safe chunking)
@@ -262,7 +286,16 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         total_pages = len(reader.pages)
         print(f"PDF detected. Total pages: {total_pages}. Processing in chunks of {chunk_size}...")
 
-        for start_page in range(1, total_pages + 1, chunk_size):
+        if resume_start_page > total_pages:
+            print("Document has already been fully processed. Exiting.")
+            db.close()
+            return
+
+        for start_page in range(resume_start_page, total_pages + 1, chunk_size):
+            if stop_event and stop_event.is_set():
+                print(f"Pipeline stop requested. Halting at page {start_page - 1}.")
+                break
+
             end_page = min(start_page + chunk_size - 1, total_pages)
 
             extracted_data, raw_tables = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI)
