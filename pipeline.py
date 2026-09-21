@@ -181,10 +181,24 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             # We explode these to prevent "90 -" style squashing.
 
             # 1. Convert cells with newlines into lists (preserving NaNs)
+            import re
+            def smart_split_cell(x):
+                if pd.isna(x):
+                    return x
+                val = str(x).strip()
+                if val == "-":
+                    return x
+                if '\n' in val:
+                    return [v.strip() for v in val.split('\n')]
+                bullet_pattern = r'(?:^|\s)-\s+'
+                parts = re.split(bullet_pattern, val)
+                clean_parts = [p.strip() for p in parts if p.strip()]
+                if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
+                    return ["- " + p for p in clean_parts]
+                return x
+
             for col in df.columns:
-                df[col] = df[col].apply(
-                    lambda x: str(x).split('\n') if pd.notna(x) and '\n' in str(x) else x
-                )
+                df[col] = df[col].apply(smart_split_cell)
 
             # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
             import numpy as np
@@ -265,8 +279,14 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         max_page = db.query(func.max(BudgetItem.page_number)).filter(BudgetItem.document_id == raw_doc.id).scalar()
 
         if max_page:
-            # Resume from the next chunk boundary
-            resume_start_page = ((max_page // chunk_size) * chunk_size) + 1
+            from PyPDF2 import PdfReader
+            total_pages_check = len(PdfReader(file_path).pages)
+
+            if max_page >= total_pages_check:
+                resume_start_page = max_page + 1 # Triggers the "fully processed" exit condition below
+            else:
+                completed_chunks = max_page // chunk_size
+                resume_start_page = (completed_chunks * chunk_size) + 1
             print(f"Resuming processing from page {resume_start_page}...")
         else:
             print("No extracted items found. Starting from page 1.")

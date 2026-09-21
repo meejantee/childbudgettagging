@@ -30,21 +30,33 @@ def get_budget_data():
 def get_pending_reviews():
     db = SessionLocal()
     data = db.query(PendingReview).all()
-    db.close()
 
     if not data:
-        return pd.DataFrame()
+        db.close()
+        return []
 
-    return pd.DataFrame([{
-        "ID": item.id,
-        "Page": item.page_number,
-        "Text": item.raw_text,
-        "Reason": item.reason
-    } for item in data])
+    # We return the actual objects or dictionaries we can iterate over in Streamlit
+    results = []
+    for item in data:
+        results.append({
+            "id": item.id,
+            "document_id": item.document_id,
+            "page_number": item.page_number,
+            "raw_text": item.raw_text,
+            "extracted_numbers": item.extracted_numbers,
+            "reason": item.reason,
+            "filename": item.document.filename if item.document else "Unknown"
+        })
+    db.close()
+    return results
 
-def get_all_raw_chunks():
+def get_all_raw_chunks(doc_id=None):
     db = SessionLocal()
-    data = db.query(BudgetItem).limit(100).all() # Limit to 100 for browser performance
+    query = db.query(BudgetItem)
+    if doc_id:
+        query = query.filter(BudgetItem.document_id == doc_id)
+
+    data = query.limit(500).all() # Bump limit slightly since it's filterable now
     db.close()
 
     if not data:
@@ -52,10 +64,17 @@ def get_all_raw_chunks():
 
     return pd.DataFrame([{
         "ID": item.id,
+        "Filename": item.document.filename if item.document else "Unknown",
         "Page": item.page_number,
         "Semantic Text Chunk": item.thai_text,
         "Extracted Numbers": item.numerical_data
     } for item in data])
+
+def get_document_list():
+    db = SessionLocal()
+    docs = db.query(RawDocument.id, RawDocument.filename).all()
+    db.close()
+    return [{"id": d.id, "filename": d.filename} for d in docs]
 
 def get_raw_tables():
     db = SessionLocal()
@@ -311,11 +330,23 @@ with tab2:
 with tab3:
     st.header("Raw Semantic Text Chunks")
     st.write("This shows the flattened semantic text chunks exactly as they are fed to the Vector Embedding model.")
-    raw_df = get_all_raw_chunks()
-    if raw_df.empty:
+
+    docs = get_document_list()
+    if not docs:
         st.warning("No raw chunks available in the database.")
     else:
-        st.dataframe(raw_df, use_container_width=True)
+        doc_options = {"All Documents": None}
+        for d in docs:
+            doc_options[d["filename"]] = d["id"]
+
+        selected_doc_name = st.selectbox("Filter by Document", options=list(doc_options.keys()))
+        selected_doc_id = doc_options[selected_doc_name]
+
+        raw_df = get_all_raw_chunks(doc_id=selected_doc_id)
+        if raw_df.empty:
+            st.warning("No chunks found for this document.")
+        else:
+            st.dataframe(raw_df, use_container_width=True)
 
 with tab4:
     st.header("Step 1 Debugging: Raw Extracted Tables")
@@ -345,12 +376,60 @@ with tab5:
     st.header("Human-in-the-Loop (HITL) Queue")
     st.write("These items failed automated numeric validation and require manual review before entering the structured database.")
 
-    pending_df = get_pending_reviews()
+    pending_items = get_pending_reviews()
 
-    if pending_df.empty:
+    if not pending_items:
         st.success("🎉 No pending items to review! All extracted data is clean.")
     else:
-        st.dataframe(pending_df, use_container_width=True)
+        st.write(f"**{len(pending_items)} items require review:**")
+
+        for item in pending_items:
+            with st.expander(f"⚠️ Review Item #{item['id']} | Document: {item['filename']} | Page: {item['page_number']}"):
+                st.error(f"**Reason for Flag:** {item['reason']}")
+                st.text_area("Extracted Text Chunk", value=item['raw_text'], height=150, disabled=True, key=f"text_{item['id']}")
+                st.write(f"**Auto-Extracted Numbers:** {item['extracted_numbers']}")
+
+                with st.form(f"review_form_{item['id']}"):
+                    st.write("Provide manual corrections to save to the structured dashboard:")
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        new_budget = st.number_input("Correct Budget Amount (Baht)", value=0.0, step=1000.0)
+                        new_ministry = st.text_input("Ministry", value="Unknown")
+                    with col2:
+                        new_year = st.number_input("Fiscal Year", value=2567, step=1)
+                        new_plan = st.text_input("Strategic Plan", value="Manual Entry")
+
+                    col_submit, col_delete = st.columns(2)
+                    with col_submit:
+                        approve = st.form_submit_button("✅ Approve & Save", type="primary")
+                    with col_delete:
+                        delete = st.form_submit_button("🗑️ Discard Junk Data")
+
+                    if approve:
+                        db = SessionLocal()
+                        # Add to structured DB
+                        new_item = BudgetLineItem(
+                            document_id=item['document_id'],
+                            fiscal_year=new_year,
+                            ministry=new_ministry,
+                            strategic_plan=new_plan,
+                            budget_amount=new_budget
+                        )
+                        db.add(new_item)
+                        # Remove from pending queue
+                        db.query(PendingReview).filter(PendingReview.id == item['id']).delete()
+                        db.commit()
+                        db.close()
+                        st.toast("Item approved and saved!")
+                        st.rerun()
+
+                    if delete:
+                        db = SessionLocal()
+                        db.query(PendingReview).filter(PendingReview.id == item['id']).delete()
+                        db.commit()
+                        db.close()
+                        st.toast("Junk data discarded.")
+                        st.rerun()
 
 with tab6:
     st.header("AI Model Configuration")
