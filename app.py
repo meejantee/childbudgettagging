@@ -70,7 +70,8 @@ def get_raw_tables():
                     "Doc ID": doc.id,
                     "Filename": doc.filename,
                     "Page": t.get("page", "Unknown"),
-                    "table_json": t.get("table_json", "[]")
+                    "table_json": t.get("table_json", "[]"),
+                    "table_html": t.get("table_html", None)
                 })
     return tables_list
 
@@ -327,6 +328,13 @@ with tab4:
         for t in tables_list:
             with st.expander(f"📄 {t['Filename']} | Page {t['Page']}"):
                 try:
+                    if t.get('table_html'):
+                        st.subheader("Native HTML Table Layout (Shows Merged Cells)")
+                        # Use Streamlit's markdown to render raw HTML safely
+                        st.markdown(t['table_html'], unsafe_allow_html=True)
+                        st.divider()
+
+                    st.subheader("Cleaned Pandas Representation (Post-Processing)")
                     # Wrap json string in io.StringIO to prevent Pandas deprecation warnings
                     df = pd.read_json(io.StringIO(t['table_json']), orient="records")
                     st.dataframe(df, use_container_width=True)

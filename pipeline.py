@@ -205,14 +205,24 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             df = df.apply(pad_row_lists, axis=1)
             df = df.explode(list(df.columns)).reset_index(drop=True)
 
-            # 4. Targeted Forward Fill: Only fill the first 2 hierarchy columns (e.g. Strategy, Sub-Strategy)
-            # This prevents the 'Plan' or 'Budget' columns from bleeding downwards into empty rows.
-            if len(df.columns) >= 2:
-                df.iloc[:, :2] = df.iloc[:, :2].ffill()
+            # 4. Smart Auto-Fill: Dynamically detect categorical/hierarchical columns and ffill them
+            # We want to avoid ffilling numeric columns (budget amounts)
+            numeric_pattern = re.compile(r'^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$')
+            for col in df.columns:
+                non_nulls = df[col].dropna()
+                if len(non_nulls) == 0:
+                    continue
+                num_count = sum(1 for val in non_nulls if numeric_pattern.match(str(val).strip()))
+                ratio = num_count / len(non_nulls)
+
+                # If less than 50% of the column is numeric, assume it's a hierarchy/text column and ffill
+                if ratio <= 0.5:
+                    df[col] = df[col].ffill()
 
             raw_tables_data.append({
                 "page": start_page + (page_num - 1),
-                "table_json": df.to_json(orient="records")
+                "table_json": df.to_json(orient="records"),
+                "table_html": table.export_to_html()
             })
 
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
@@ -324,10 +334,24 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
 
             # Post-Processing: Fix the "smashed newline" issue
             # 1. Convert cells with newlines into lists (preserving NaNs)
+            import re
+            def smart_split_cell(x):
+                if pd.isna(x):
+                    return x
+                val = str(x).strip()
+                if val == "-":
+                    return x
+                if '\n' in val:
+                    return [v.strip() for v in val.split('\n')]
+                bullet_pattern = r'(?:^|\s)-\s+'
+                parts = re.split(bullet_pattern, val)
+                clean_parts = [p.strip() for p in parts if p.strip()]
+                if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
+                    return ["- " + p for p in clean_parts]
+                return x
+
             for col in df.columns:
-                df[col] = df[col].apply(
-                    lambda x: str(x).split('\n') if pd.notna(x) and '\n' in str(x) else x
-                )
+                df[col] = df[col].apply(smart_split_cell)
 
             # 2. Helper function to pad lists in a row to the same max length so Pandas can safely explode them
             import numpy as np
@@ -348,13 +372,22 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             df = df.apply(pad_row_lists, axis=1)
             df = df.explode(list(df.columns)).reset_index(drop=True)
 
-            # 4. Targeted Forward Fill
-            if len(df.columns) >= 2:
-                df.iloc[:, :2] = df.iloc[:, :2].ffill()
+            # 4. Smart Auto-Fill
+            numeric_pattern = re.compile(r'^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$')
+            for col in df.columns:
+                non_nulls = df[col].dropna()
+                if len(non_nulls) == 0:
+                    continue
+                num_count = sum(1 for val in non_nulls if numeric_pattern.match(str(val).strip()))
+                ratio = num_count / len(non_nulls)
+
+                if ratio <= 0.5:
+                    df[col] = df[col].ffill()
 
             all_raw_tables.append({
                 "page": page_num,
-                "table_json": df.to_json(orient="records")
+                "table_json": df.to_json(orient="records"),
+                "table_html": table.export_to_html()
             })
 
             if hasattr(table, 'get_ref'):
