@@ -226,8 +226,12 @@ with tab0:
             # We must use a predictable persistent temp file path based on the filename
             # so the pipeline's resume logic can identify it properly.
             # Using basename to prevent path traversal risks
+            import uuid
             safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
-            tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
+            # Create a completely unique temp folder just for this run to avoid ANY locking conflicts from previous crashes on Windows
+            unique_run_dir = os.path.join(tempfile.gettempdir(), f"budget_pipeline_{uuid.uuid4().hex}")
+            os.makedirs(unique_run_dir, exist_ok=True)
+            tmp_path = os.path.join(unique_run_dir, safe_filename)
 
             with open(tmp_path, "wb") as f:
                 f.write(st.session_state.uploaded_file.getvalue())
@@ -282,7 +286,13 @@ with tab0:
                 st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
 
             if os.path.exists(st.session_state.tmp_path):
-                os.remove(st.session_state.tmp_path)
+                try:
+                    os.remove(st.session_state.tmp_path)
+                    # Also try to remove the unique directory we created
+                    import shutil
+                    shutil.rmtree(os.path.dirname(st.session_state.tmp_path), ignore_errors=True)
+                except Exception as e:
+                    print(f"Warning: Could not clean up temporary file {st.session_state.tmp_path}: {e}")
 
         # Reset State
         if st.button("Process Another Document"):

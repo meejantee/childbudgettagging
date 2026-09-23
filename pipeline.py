@@ -149,9 +149,10 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
     print(f"Converting pages {start_page}-{end_page}...")
 
-    # Create a temporary PDF file for the specific chunk
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as temp_pdf:
-        temp_path = temp_pdf.name
+    # Create a temporary PDF file for the specific chunk. Using delete=False to avoid Windows file lock errors
+    import uuid
+    # Use a fully unique name in the temp dir rather than relying on NamedTemporaryFile which can have quirks on Windows
+    temp_path = os.path.join(tempfile.gettempdir(), f"chunk_{uuid.uuid4().hex}.pdf")
 
     extracted_data = []
     raw_tables_data = []
@@ -247,7 +248,10 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
     finally:
         if os.path.exists(temp_path):
-            os.remove(temp_path)
+            try:
+                os.remove(temp_path)
+            except Exception as e:
+                print(f"Warning: Could not remove temporary chunk file {temp_path}: {e}")
 
     return extracted_data, raw_tables_data
 
