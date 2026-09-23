@@ -10,8 +10,38 @@ from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawD
 from search import search_budget_items
 from pipeline import process_file
 from sqlalchemy import text
+import threading
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
+
+class PipelineThread(threading.Thread):
+    def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
+        super().__init__()
+        self.file_path = file_path
+        self.budget_year = budget_year
+        self.department = department
+        self.doc_type = doc_type
+        self.chunk_size = chunk_size
+        self.exception = None
+        self.success = False
+        self.is_done = False
+        self.stop_event = threading.Event()
+
+    def run(self):
+        try:
+            process_file(
+                self.file_path,
+                budget_year=self.budget_year,
+                department=self.department,
+                doc_type=self.doc_type,
+                chunk_size=self.chunk_size,
+                stop_event=self.stop_event
+            )
+            self.success = True
+        except BaseException as e:
+            self.exception = e
+        finally:
+            self.is_done = True
 
 # Ensure the database tables exist on startup
 @st.cache_resource
@@ -191,34 +221,6 @@ with tab0:
             st.session_state.stop_requested = True
             st.toast("Stop requested! Will halt after current chunk completes...")
 
-        import threading
-
-        class PipelineThread(threading.Thread):
-            def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
-                super().__init__()
-                self.file_path = file_path
-                self.budget_year = budget_year
-                self.department = department
-                self.doc_type = doc_type
-                self.chunk_size = chunk_size
-                self.exception = None
-                self.success = False
-                self.stop_event = threading.Event()
-
-            def run(self):
-                try:
-                    process_file(
-                        self.file_path,
-                        budget_year=self.budget_year,
-                        department=self.department,
-                        doc_type=self.doc_type,
-                        chunk_size=self.chunk_size,
-                        stop_event=self.stop_event
-                    )
-                    self.success = True
-                except Exception as e:
-                    self.exception = e
-
         # Only start the thread if it hasn't been started yet
         if "pipeline_thread" not in st.session_state:
             # We must use a predictable persistent temp file path based on the filename
@@ -246,7 +248,7 @@ with tab0:
         pipeline_thread = st.session_state.pipeline_thread
 
         # UI Loop
-        if pipeline_thread.is_alive():
+        if not pipeline_thread.is_done:
             if st.session_state.get("stop_requested"):
                 pipeline_thread.stop_event.set()
                 timer_placeholder.warning("⏳ Halting... Please wait for the current chunk to finish saving to database.")
