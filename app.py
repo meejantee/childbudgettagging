@@ -6,11 +6,25 @@ import json
 import io
 import time
 import tempfile
-from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument
+from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument, engine, Base
 from search import search_budget_items
 from pipeline import process_file
+from sqlalchemy import text
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
+
+# Ensure the database tables exist on startup
+@st.cache_resource
+def init_db():
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            conn.commit()
+        Base.metadata.create_all(bind=engine)
+    except Exception as e:
+        print(f"Warning: Could not initialize DB tables: {e}")
+
+init_db()
 
 def get_budget_data():
     db = SessionLocal()
@@ -471,14 +485,15 @@ with tab6:
                     "text-embedding-3-large (Recommended API)",
                     "custom-api-model"
                 ],
-                index=idx
+                index=idx,
+                help="Select an existing architecture or choose custom-api-model to define your own OpenAI-compatible endpoint."
             )
 
-            custom_model = st.text_input("Custom Model Name (if using custom-api-model)", value=os.getenv("CUSTOM_API_MODEL", ""))
+            custom_model = st.text_input("Custom Model Name (if using custom-api-model)", value=os.getenv("CUSTOM_API_MODEL", ""), help="e.g. nomic-embed-text for Ollama")
 
         with col2:
-            api_key = st.text_input("API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
-            base_url = st.text_input("API Base URL (e.g. http://localhost:11434/v1 for Ollama/vLLM)", value=os.getenv("OPENAI_BASE_URL", ""))
+            api_key = st.text_input("API Key (or dummy key for local API)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+            base_url = st.text_input("API Base URL (e.g. http://localhost:11434/v1 for Ollama)", value=os.getenv("OPENAI_BASE_URL", ""))
 
         if st.form_submit_button("Save to .env"):
             import dotenv
@@ -495,6 +510,11 @@ with tab6:
                 open(dotenv_file, 'a').close()
 
             dotenv.set_key(dotenv_file, "EMBEDDING_MODEL", clean_model_name)
+
+            # If the user selected custom-api-model but we don't have an environment variable to store the text input itself permanently across UI reloads,
+            # we should add one so it repopulates next time.
+            if selected_model.startswith("custom-api"):
+                dotenv.set_key(dotenv_file, "CUSTOM_API_MODEL", custom_model)
 
             if api_key:
                 dotenv.set_key(dotenv_file, "OPENAI_API_KEY", api_key)
