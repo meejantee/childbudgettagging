@@ -214,6 +214,8 @@ with tab0:
     if st.session_state.processing:
         st.info("Pipeline is processing your document in the background. Upload form hidden to prevent duplicates.")
 
+        timer_placeholder = st.empty()
+
         # Only start the thread if it hasn't been started yet
         if "pipeline_started" not in st.session_state:
             # Save file to a simple persistent uploads directory
@@ -226,23 +228,49 @@ with tab0:
                 f.write(st.session_state.uploaded_file.getvalue())
 
             # Start the background pipeline thread
-            pipeline_thread = PipelineThread(
+            st.session_state.pipeline_thread = PipelineThread(
                 file_path=file_path,
                 budget_year=int(st.session_state.upload_meta['budget_year']),
                 department=st.session_state.upload_meta['ministry'],
                 doc_type=st.session_state.upload_meta['doc_type'],
                 chunk_size=int(st.session_state.upload_meta['chunk_size'])
             )
-            pipeline_thread.start()
+            st.session_state.pipeline_thread.start()
 
             st.session_state.pipeline_started = True
             st.session_state.file_path = file_path
+            st.session_state.start_time = time.time()
+            st.session_state.pipeline_done = False
 
-            st.success("✅ Pipeline successfully started in the background! You can freely browse the other tabs or check the terminal for logs.")
+        pipeline_thread = st.session_state.pipeline_thread
+
+        if not pipeline_thread.is_done:
+            elapsed = int(time.time() - st.session_state.start_time)
+            mins, secs = divmod(elapsed, 60)
+            hours, mins = divmod(mins, 60)
+            time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+            timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Pipeline is running smoothly. You can freely browse other tabs while you wait!*")
+
+            from streamlit_autorefresh import st_autorefresh
+            st_autorefresh(interval=1000, key="timer_refresh")
+        else:
+            if not st.session_state.get("pipeline_done"):
+                st.session_state.end_time = time.time()
+                st.session_state.pipeline_done = True
+
+            elapsed = int(st.session_state.end_time - st.session_state.start_time)
+            mins, secs = divmod(elapsed, 60)
+            hours, mins = divmod(mins, 60)
+            time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+
+            if pipeline_thread.success:
+                st.success(f"✅ Pipeline completed successfully in {time_str}!")
+            else:
+                st.error(f"Pipeline failed after {time_str}: {str(pipeline_thread.exception)}")
 
         # Reset State
         if st.button("Process Another Document"):
-            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_started", "stop_requested", "file_path"]:
+            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_started", "pipeline_thread", "start_time", "end_time", "pipeline_done", "file_path"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
