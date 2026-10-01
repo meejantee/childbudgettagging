@@ -149,10 +149,11 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
     print(f"Converting pages {start_page}-{end_page}...")
 
-    # Create a temporary PDF file for the specific chunk. Using delete=False to avoid Windows file lock errors
+    # Save temporary chunks to the local uploads directory to completely avoid Windows AppData Tempfile locks
     import uuid
-    # Use a fully unique name in the temp dir rather than relying on NamedTemporaryFile which can have quirks on Windows
-    temp_path = os.path.join(tempfile.gettempdir(), f"chunk_{uuid.uuid4().hex}.pdf")
+    uploads_dir = os.path.join(os.getcwd(), "uploads")
+    os.makedirs(uploads_dir, exist_ok=True)
+    temp_path = os.path.join(uploads_dir, f"chunk_{uuid.uuid4().hex}.pdf")
 
     extracted_data = []
     raw_tables_data = []

@@ -212,91 +212,37 @@ with tab0:
                     st.rerun()
 
     if st.session_state.processing:
-        st.info("Pipeline is locked and running. Upload form hidden to prevent duplicates.")
-
-        stop_button_placeholder = st.empty()
-        timer_placeholder = st.empty()
-
-        if stop_button_placeholder.button("🛑 Stop Processing Early (Safe Halt)"):
-            st.session_state.stop_requested = True
-            st.toast("Stop requested! Will halt after current chunk completes...")
+        st.info("Pipeline is processing your document in the background. Upload form hidden to prevent duplicates.")
 
         # Only start the thread if it hasn't been started yet
-        if "pipeline_thread" not in st.session_state:
-            # We must use a predictable persistent temp file path based on the filename
-            # so the pipeline's resume logic can identify it properly.
-            # Using basename to prevent path traversal risks
-            import uuid
+        if "pipeline_started" not in st.session_state:
+            # Save file to a simple persistent uploads directory
             safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
-            # Create a completely unique temp folder just for this run to avoid ANY locking conflicts from previous crashes on Windows
-            unique_run_dir = os.path.join(tempfile.gettempdir(), f"budget_pipeline_{uuid.uuid4().hex}")
-            os.makedirs(unique_run_dir, exist_ok=True)
-            tmp_path = os.path.join(unique_run_dir, safe_filename)
+            uploads_dir = os.path.join(os.getcwd(), "uploads")
+            os.makedirs(uploads_dir, exist_ok=True)
+            file_path = os.path.join(uploads_dir, safe_filename)
 
-            with open(tmp_path, "wb") as f:
+            with open(file_path, "wb") as f:
                 f.write(st.session_state.uploaded_file.getvalue())
 
-            st.session_state.pipeline_thread = PipelineThread(
-                file_path=tmp_path,
+            # Start the background pipeline thread
+            pipeline_thread = PipelineThread(
+                file_path=file_path,
                 budget_year=int(st.session_state.upload_meta['budget_year']),
                 department=st.session_state.upload_meta['ministry'],
                 doc_type=st.session_state.upload_meta['doc_type'],
                 chunk_size=int(st.session_state.upload_meta['chunk_size'])
             )
-            st.session_state.start_time = time.time()
-            st.session_state.stop_requested = False
-            st.session_state.tmp_path = tmp_path
+            pipeline_thread.start()
 
-            st.session_state.pipeline_thread.start()
+            st.session_state.pipeline_started = True
+            st.session_state.file_path = file_path
 
-        pipeline_thread = st.session_state.pipeline_thread
-
-        # UI Loop
-        if not pipeline_thread.is_done:
-            if st.session_state.get("stop_requested"):
-                pipeline_thread.stop_event.set()
-                timer_placeholder.warning("⏳ Halting... Please wait for the current chunk to finish saving to database.")
-            else:
-                elapsed = int(time.time() - st.session_state.start_time)
-                mins, secs = divmod(elapsed, 60)
-                hours, mins = divmod(mins, 60)
-                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
-                timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU.*")
-
-            from streamlit_autorefresh import st_autorefresh
-            st_autorefresh(interval=1000, key="timer_refresh")
-        else:
-            # Clean up UI post-processing (thread has finished)
-            timer_placeholder.empty()
-            stop_button_placeholder.empty()
-
-            if pipeline_thread.success:
-                if st.session_state.get("stop_requested"):
-                    st.warning("⚠️ Processing stopped early. You can upload the same file again later to resume progress.")
-                else:
-                    end_time = time.time()
-                    elapsed = int(end_time - st.session_state.start_time)
-                    mins, secs = divmod(elapsed, 60)
-                    hours, mins = divmod(mins, 60)
-                    time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
-
-                    st.success(f"✅ Pipeline completed successfully in {time_str}!")
-                    st.info("You can now browse the results in the other tabs.")
-            else:
-                st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
-
-            if os.path.exists(st.session_state.tmp_path):
-                try:
-                    os.remove(st.session_state.tmp_path)
-                    # Also try to remove the unique directory we created
-                    import shutil
-                    shutil.rmtree(os.path.dirname(st.session_state.tmp_path), ignore_errors=True)
-                except Exception as e:
-                    print(f"Warning: Could not clean up temporary file {st.session_state.tmp_path}: {e}")
+            st.success("✅ Pipeline successfully started in the background! You can freely browse the other tabs or check the terminal for logs.")
 
         # Reset State
         if st.button("Process Another Document"):
-            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_thread", "start_time", "stop_requested", "tmp_path"]:
+            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_started", "stop_requested", "file_path"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
