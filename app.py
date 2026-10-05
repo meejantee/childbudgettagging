@@ -6,6 +6,7 @@ import json
 import io
 import time
 import tempfile
+import datetime
 from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument, engine, Base
 from search import search_budget_items
 from pipeline import process_file
@@ -170,9 +171,10 @@ with tab0:
 
                 col1, col2, col3 = st.columns(3)
                 with col1:
-                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
+                    current_thai_year = datetime.datetime.now().year + 543
+                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=current_thai_year)
                 with col2:
-                    ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
+                    ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
                 with col3:
                     doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
