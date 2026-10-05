@@ -201,7 +201,14 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 if val == "-":
                     return x
                 if '\n' in val:
-                    return [v.strip() for v in val.split('\n')]
+                    # Filter out empty strings after splitting by newline to prevent misalignment
+                    parts = [v.strip() for v in val.split('\n') if v.strip()]
+                    if len(parts) > 1:
+                        return parts
+                    elif len(parts) == 1:
+                        return parts[0]
+                    else:
+                        return np.nan
                 bullet_pattern = r'(?:^|\s)-\s+'
                 parts = re.split(bullet_pattern, val)
                 clean_parts = [p.strip() for p in parts if p.strip()]
