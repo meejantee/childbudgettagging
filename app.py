@@ -171,8 +171,9 @@ with tab0:
 
                 col1, col2, col3 = st.columns(3)
                 with col1:
-                    current_thai_year = datetime.datetime.now().year + 543
-                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=current_thai_year)
+                    current_christian_year = datetime.datetime.now().year
+                    current_thai_year = current_christian_year + 543
+                    budget_year = st.number_input(f"Budget Year (e.g. {current_christian_year} or {current_thai_year})", min_value=2000, max_value=3000, value=current_thai_year)
                 with col2:
                     ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
                 with col3:
