@@ -111,10 +111,15 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num
                         table_ref = item.get_ref().cref
                     break
 
+        has_million_modifier = False
         if is_table and table_ref in raw_tables_map:
             # Safely inject our perfectly cleaned pandas dataframe directly via Markdown!
-            # We still need to normalize the thai text in the tables!
-            semantic_string = thai_normalize(raw_tables_map[table_ref])
+            table_metadata = raw_tables_map[table_ref]
+            if isinstance(table_metadata, dict):
+                semantic_string = thai_normalize(table_metadata["markdown"])
+                has_million_modifier = table_metadata.get("has_million_modifier", False)
+            else:
+                semantic_string = thai_normalize(table_metadata)
         else:
             # Extract the rich text (which includes contextualized headers/metadata from Docling)
             # Apply PyThaiNLP to fix floating vowels and tone marks often corrupted in PDFs
@@ -136,7 +141,8 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num
             "thai_text": semantic_string,
             "numerical_data": found_numbers,
             "bounding_box": bbox,
-            "is_table": is_table
+            "is_table": is_table,
+            "has_million_modifier": has_million_modifier
         })
 
     return extracted_data
@@ -178,6 +184,10 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             page_num = next(iter(table.prov)).page_no if table.prov else 1
             df = table.export_to_dataframe()
 
+            # Check if this table has a "Million Baht" unit modifier anywhere in its raw HTML representation
+            table_raw_html = table.export_to_html()
+            has_million_modifier = "ล้านบาท" in table_raw_html.replace(" ", "") or "หน่วย:ล้าน" in table_raw_html.replace(" ", "") or "หน่วยล้าน" in table_raw_html.replace(" ", "")
+
             # Post-Processing: Fix the "smashed newline" issue
             # If cells contain "\n", they are likely visually distinct rows merged by Docling's bounding box
             # We explode these to prevent "90 -" style squashing.
@@ -197,6 +207,17 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 clean_parts = [p.strip() for p in parts if p.strip()]
                 if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
                     return ["- " + p for p in clean_parts]
+
+                # Smashed repeated words (e.g. "ร้อยละ ร้อยละ")
+                words = val.split()
+                if len(words) == 2 and words[0] == words[1]:
+                    return [words[0], words[1]]
+
+                # Smashed numbers/dashes (e.g. "90 -", "90 60", "- 4")
+                num_dash_spaced = r'^([\d\.\-]+\s+)+[\d\.\-]+$'
+                if re.match(num_dash_spaced, val):
+                    return [v for v in val.split(' ') if v]
+
                 return x
 
             for col in df.columns:
@@ -242,7 +263,10 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             })
 
             if hasattr(table, 'get_ref'):
-                raw_tables_map[table.get_ref().cref] = df.to_markdown(index=False)
+                raw_tables_map[table.get_ref().cref] = {
+                    "markdown": df.to_markdown(index=False),
+                    "has_million_modifier": has_million_modifier
+                }
 
         # 2. Extract Semantic Chunks from the now-cleaned Docling object
         extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name=model_name, is_openai=is_openai)
@@ -359,6 +383,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             page_num = next(iter(table.prov)).page_no if table.prov else 1
             df = table.export_to_dataframe()
 
+            # Check if this table has a "Million Baht" unit modifier anywhere in its raw HTML representation
+            table_raw_html = table.export_to_html()
+            has_million_modifier = "ล้านบาท" in table_raw_html.replace(" ", "") or "หน่วย:ล้าน" in table_raw_html.replace(" ", "") or "หน่วยล้าน" in table_raw_html.replace(" ", "")
+
             # Post-Processing: Fix the "smashed newline" issue
             # 1. Convert cells with newlines into lists (preserving NaNs)
             import re
@@ -375,6 +403,17 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                 clean_parts = [p.strip() for p in parts if p.strip()]
                 if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
                     return ["- " + p for p in clean_parts]
+
+                # Smashed repeated words (e.g. "ร้อยละ ร้อยละ")
+                words = val.split()
+                if len(words) == 2 and words[0] == words[1]:
+                    return [words[0], words[1]]
+
+                # Smashed numbers/dashes (e.g. "90 -", "90 60", "- 4")
+                num_dash_spaced = r'^([\d\.\-]+\s+)+[\d\.\-]+$'
+                if re.match(num_dash_spaced, val):
+                    return [v for v in val.split(' ') if v]
+
                 return x
 
             for col in df.columns:
@@ -418,7 +457,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             })
 
             if hasattr(table, 'get_ref'):
-                raw_tables_map[table.get_ref().cref] = df.to_markdown(index=False)
+                raw_tables_map[table.get_ref().cref] = {
+                    "markdown": df.to_markdown(index=False),
+                    "has_million_modifier": has_million_modifier
+                }
 
         extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num=1, model_name=MODEL_NAME, is_openai=IS_OPENAI)
 
@@ -461,7 +503,7 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             multiplier = 1.0
             text_lower = thai_text.replace(" ", "")
 
-            if "ล้านบาท" in text_lower or "หน่วย:ล้าน" in text_lower or "หน่วยล้าน" in text_lower:
+            if item.get("has_million_modifier", False) or "ล้านบาท" in text_lower or "หน่วย:ล้าน" in text_lower or "หน่วยล้าน" in text_lower:
                 multiplier = 1000000.0
 
             budget_amount = raw_budget_val * multiplier
