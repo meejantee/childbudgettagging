@@ -209,7 +209,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                         return parts[0]
                     else:
                         return np.nan
-                bullet_pattern = r'(?:^|\s)-\s+'
+                bullet_pattern = r'(?:^|\n)-\s+'
                 parts = re.split(bullet_pattern, val)
                 clean_parts = [p.strip() for p in parts if p.strip()]
                 if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
@@ -251,6 +251,9 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
             # 4. Smart Auto-Fill has been removed to prevent phantom data duplication
             # across intentionally empty cells created by explode.
+
+            # Replace NaNs with empty strings to prevent "None" from displaying in the UI
+            df = df.replace({np.nan: ""})
 
             raw_tables_data.append({
                 "page": start_page + (page_num - 1),
@@ -394,7 +397,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                     return x
                 if '\n' in val:
                     return [v.strip() for v in val.split('\n')]
-                bullet_pattern = r'(?:^|\s)-\s+'
+                bullet_pattern = r'(?:^|\n)-\s+'
                 parts = re.split(bullet_pattern, val)
                 clean_parts = [p.strip() for p in parts if p.strip()]
                 if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
@@ -436,6 +439,9 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
 
             # 4. Smart Auto-Fill has been removed to prevent phantom data duplication
             # across intentionally empty cells created by explode.
+
+            # Replace NaNs with empty strings to prevent "None" from displaying in the UI
+            df = df.replace({np.nan: ""})
 
             all_raw_tables.append({
                 "page": page_num,
