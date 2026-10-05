@@ -235,26 +235,15 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                     if isinstance(val, list):
                         padded_row.append(val + [np.nan] * (max_len - len(val)))
                     else:
-                        padded_row.append([val] * max_len)
+                        padded_row.append([val] + [np.nan] * (max_len - 1))
                 return pd.Series(padded_row, index=row.index)
 
             # 3. Apply padding and explode lists into separate rows
             df = df.apply(pad_row_lists, axis=1)
             df = df.explode(list(df.columns)).reset_index(drop=True)
 
-            # 4. Smart Auto-Fill: Dynamically detect categorical/hierarchical columns and ffill them
-            # We want to avoid ffilling numeric columns (budget amounts)
-            numeric_pattern = re.compile(r'^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$')
-            for col in df.columns:
-                non_nulls = df[col].dropna()
-                if len(non_nulls) == 0:
-                    continue
-                num_count = sum(1 for val in non_nulls if numeric_pattern.match(str(val).strip()))
-                ratio = num_count / len(non_nulls)
-
-                # If less than 50% of the column is numeric, assume it's a hierarchy/text column and ffill
-                if ratio <= 0.5:
-                    df[col] = df[col].ffill()
+            # 4. Smart Auto-Fill has been removed to prevent phantom data duplication
+            # across intentionally empty cells created by explode.
 
             raw_tables_data.append({
                 "page": start_page + (page_num - 1),
@@ -431,24 +420,15 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                     if isinstance(val, list):
                         padded_row.append(val + [np.nan] * (max_len - len(val)))
                     else:
-                        padded_row.append([val] * max_len)
+                        padded_row.append([val] + [np.nan] * (max_len - 1))
                 return pd.Series(padded_row, index=row.index)
 
             # 3. Apply padding and explode lists into separate rows
             df = df.apply(pad_row_lists, axis=1)
             df = df.explode(list(df.columns)).reset_index(drop=True)
 
-            # 4. Smart Auto-Fill
-            numeric_pattern = re.compile(r'^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$')
-            for col in df.columns:
-                non_nulls = df[col].dropna()
-                if len(non_nulls) == 0:
-                    continue
-                num_count = sum(1 for val in non_nulls if numeric_pattern.match(str(val).strip()))
-                ratio = num_count / len(non_nulls)
-
-                if ratio <= 0.5:
-                    df[col] = df[col].ffill()
+            # 4. Smart Auto-Fill has been removed to prevent phantom data duplication
+            # across intentionally empty cells created by explode.
 
             all_raw_tables.append({
                 "page": page_num,
