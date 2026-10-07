@@ -133,8 +133,8 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num
             continue
 
         # Optional: Attempt to extract numbers for the HITL logic using a simple regex
-        # Look for numbers with commas or decimals
-        found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?\b', semantic_string)
+        # Look for numbers with commas, decimals, or scientific notation (e.g. 2.4e+08)
+        found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
 
         extracted_data.append({
             "page_number": base_page_num + (page_num - 1),
@@ -271,8 +271,10 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             })
 
             if hasattr(table, 'get_ref'):
+                # Deduplicate identical rows caused by padding explosion to prevent redundant DB entries
+                df_dedup = df.drop_duplicates()
                 raw_tables_map[table.get_ref().cref] = {
-                    "markdown": df.to_markdown(index=False),
+                    "markdown": df_dedup.to_markdown(index=False),
                     "has_million_modifier": has_million_modifier
                 }
 
@@ -475,8 +477,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
             })
 
             if hasattr(table, 'get_ref'):
+                # Deduplicate identical rows caused by padding explosion to prevent redundant DB entries
+                df_dedup = df.drop_duplicates()
                 raw_tables_map[table.get_ref().cref] = {
-                    "markdown": df.to_markdown(index=False),
+                    "markdown": df_dedup.to_markdown(index=False),
                     "has_million_modifier": has_million_modifier
                 }
 

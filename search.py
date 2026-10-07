@@ -77,6 +77,9 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
         db.close()
         return []
 
+    # Fetch corresponding structured BudgetLineItems for the documents and pages found
+    from models import BudgetLineItem
+
     formatted_results = []
     for emb in results:
         emb_vec = emb.vector
@@ -89,12 +92,23 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
             score = 0.0
 
         if score >= min_score:
+            # Query structured rows that exist on the same document (page numbers in structured rows aren't directly tracked yet,
+            # so we just pull the structured items for the document to show context. We will refine this later if needed.)
+            structured_lines = db.query(BudgetLineItem).filter(
+                BudgetLineItem.document_id == emb.budget_item.document_id
+            ).limit(3).all() # Just grab 3 related structured lines for context
+
+            structured_data = [
+                {"Plan": line.strategic_plan, "Amount": line.budget_amount} for line in structured_lines
+            ]
+
             formatted_results.append({
                 "dense_score": round(score, 4),
                 "thai_text": emb.budget_item.thai_text,
                 "sparse_weights_sample": dict(list((emb.sparse_weights or {}).items())[:5]), # Just show a sample for verification
                 "page_number": emb.budget_item.page_number,
-                "bounding_box": emb.budget_item.bounding_box
+                "bounding_box": emb.budget_item.bounding_box,
+                "structured_data": structured_data
             })
 
     db.close()
@@ -135,3 +149,42 @@ if __name__ == "__main__":
             f.write(f"Sparse Metadata: {res['sparse_weights_sample']}\n")
 
     print(f"\n[!] Verification results saved to {output_filename}")
+
+def explain_match(query: str, matched_text: str) -> str:
+    """Uses the configured Frontier Chat Model to explain why a search result matched the query."""
+    import os
+    from openai import OpenAI
+
+    chat_model = os.getenv("CHAT_MODEL_NAME", "gpt-4o-mini")
+    chat_base_url = os.getenv("CHAT_BASE_URL", "")
+    chat_api_key = os.getenv("CHAT_API_KEY", "")
+
+    if not chat_api_key:
+        return "⚠️ Chat API Key is not configured. Please set it in the AI Settings tab."
+
+    client_kwargs = {"api_key": chat_api_key}
+    if chat_base_url:
+        client_kwargs["base_url"] = chat_base_url
+
+    try:
+        client = OpenAI(**client_kwargs)
+
+        system_prompt = (
+            "You are an AI assistant helping a user understand why a semantic vector search returned a specific result. "
+            "Explain briefly (in 1-3 sentences) the conceptual connection between the user's search query and the matched text. "
+            "If they are conceptually related (e.g. human trafficking and migrant workers), explain the link. "
+            "Answer in the same language the user used for their query."
+        )
+
+        response = client.chat.completions.create(
+            model=chat_model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"Search Query: '{query}'\n\nMatched Text from Database:\n'{matched_text}'\n\nWhy did the search engine think this text was a good match for my query?"}
+            ],
+            max_tokens=150,
+            temperature=0.3
+        )
+        return response.choices[0].message.content
+    except Exception as e:
+        return f"⚠️ Failed to generate explanation: {e}"

@@ -313,11 +313,24 @@ with tab1:
                     if not results:
                         st.warning("No matching results found above the minimum score.")
                     else:
+                        st.info("💡 **How this works:** Results are found by matching the *concept* and *meaning* of your words using AI math, not just exact keywords! Scores above 0.25 indicate strong contextual relevance.")
                         st.success(f"Found {len(results)} matches!")
-                        for res in results:
+                        for i, res in enumerate(results):
+                            # Replace matching keyword with highlighted version if exact match exists
+                            highlighted_text = res['thai_text'].replace(search_query, f"<mark style='background-color: yellow;'>{search_query}</mark>")
+
                             with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
-                                st.write(f"**Text:** {res['thai_text']}")
-                                st.write(f"**Bounding Box:** {res['bounding_box']}")
+                                st.markdown(f"**Raw Matched Chunk:**<br> {highlighted_text}", unsafe_allow_html=True)
+
+                                if res.get("structured_data"):
+                                    st.write("**Related Structured Budget Lines (from this document):**")
+                                    st.table(res["structured_data"])
+
+                                if st.button(f"✨ AI Explain Match", key=f"explain_{i}"):
+                                    with st.spinner("Asking Frontier Model..."):
+                                        from search import explain_match
+                                        explanation = explain_match(search_query, res['thai_text'])
+                                        st.success(explanation)
                 except Exception as e:
                     st.error(f"Search Failed. Are you using OpenAI without a valid API key? Error: {e}")
         else:
@@ -471,6 +484,8 @@ with tab6:
     st.write("Use this form to dynamically update your local `.env` file for the next time you run the backend.")
 
     with st.form("env_form"):
+        st.markdown("### 1. Vector Search Database (Embedding Model)")
+        st.caption("Used to index and search the PDFs mathematically.")
         # Determine current index
         idx = 0
         if "gte-qwen2" in current_model.lower():
@@ -495,11 +510,22 @@ with tab6:
                 help="Select an existing architecture or choose custom-api-model to define your own OpenAI-compatible endpoint."
             )
 
-            custom_model = st.text_input("Custom Model Name (if using custom-api-model)", value=os.getenv("CUSTOM_API_MODEL", ""), help="e.g. nomic-embed-text for Ollama")
+            custom_model = st.text_input("Custom Embedding Model Name", value=os.getenv("CUSTOM_API_MODEL", ""), help="e.g. nomic-embed-text for Ollama")
 
         with col2:
-            api_key = st.text_input("API Key (or dummy key for local API)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
-            base_url = st.text_input("API Base URL (e.g. http://localhost:11434/v1 for Ollama)", value=os.getenv("OPENAI_BASE_URL", ""))
+            api_key = st.text_input("Embedding API Key", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+            base_url = st.text_input("Embedding API Base URL", value=os.getenv("OPENAI_BASE_URL", ""), help="e.g. http://localhost:11434/v1 for Ollama")
+
+        st.markdown("---")
+        st.markdown("### 2. Explainability & Analysis (Frontier Chat Model)")
+        st.caption("Used to read database search results and explain them to the user.")
+
+        chat_col1, chat_col2 = st.columns(2)
+        with chat_col1:
+            chat_model = st.text_input("Chat Model Name", value=os.getenv("CHAT_MODEL_NAME", "gpt-4o-mini"), help="e.g. nvidia/nemotron-3.5-lightning:free or gpt-4o")
+            chat_base_url = st.text_input("Chat API Base URL", value=os.getenv("CHAT_BASE_URL", ""), help="e.g. https://openrouter.ai/api/v1")
+        with chat_col2:
+            chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
 
         if st.form_submit_button("Save to .env"):
             import dotenv
@@ -529,6 +555,15 @@ with tab6:
             elif "OPENAI_BASE_URL" in os.environ:
                 dotenv.unset_key(dotenv_file, "OPENAI_BASE_URL")
 
+            if chat_model:
+                dotenv.set_key(dotenv_file, "CHAT_MODEL_NAME", chat_model)
+            if chat_base_url:
+                dotenv.set_key(dotenv_file, "CHAT_BASE_URL", chat_base_url)
+            elif "CHAT_BASE_URL" in os.environ:
+                dotenv.unset_key(dotenv_file, "CHAT_BASE_URL")
+            if chat_api_key:
+                dotenv.set_key(dotenv_file, "CHAT_API_KEY", chat_api_key)
+
             # Dynamically update the LIVE Python memory so the Search tab updates instantly
             os.environ["EMBEDDING_MODEL"] = clean_model_name
             if api_key:
@@ -537,6 +572,14 @@ with tab6:
                 os.environ["OPENAI_BASE_URL"] = base_url
             else:
                 os.environ.pop("OPENAI_BASE_URL", None)
+
+            os.environ["CHAT_MODEL_NAME"] = chat_model
+            if chat_base_url:
+                os.environ["CHAT_BASE_URL"] = chat_base_url
+            else:
+                os.environ.pop("CHAT_BASE_URL", None)
+            if chat_api_key:
+                os.environ["CHAT_API_KEY"] = chat_api_key
 
             st.toast("Settings Saved! Restarting UI...")
             st.rerun() # Forces Streamlit to instantly reload the app with the new environment variables
