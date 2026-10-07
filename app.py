@@ -301,40 +301,50 @@ with tab1:
     with col1:
         search_query = st.text_input("Enter search query (e.g., 'human trafficking', 'เด็กปฐมวัย')")
     with col2:
-        min_score = st.slider("Minimum Relevance Score", min_value=0.0, max_value=1.0, value=0.4, step=0.05)
-        top_k = st.number_input("Max Results", min_value=1, max_value=50, value=10)
+        top_k = st.number_input("Max Results to return", min_value=1, max_value=50, value=10)
 
+    # Use a button to trigger search and save it into session state
     if st.button("Search Database", type="primary"):
         if search_query:
             with st.spinner("Searching vectors..."):
                 try:
-                    results = search_budget_items(search_query, top_k=top_k, min_score=min_score)
-
-                    if not results:
-                        st.warning("No matching results found above the minimum score.")
-                    else:
-                        st.info("💡 **How this works:** Results are found by matching the *concept* and *meaning* of your words using AI math, not just exact keywords! Scores above 0.25 indicate strong contextual relevance.")
-                        st.success(f"Found {len(results)} matches!")
-                        for i, res in enumerate(results):
-                            # Replace matching keyword with highlighted version if exact match exists
-                            highlighted_text = res['thai_text'].replace(search_query, f"<mark style='background-color: yellow;'>{search_query}</mark>")
-
-                            with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
-                                st.markdown(f"**Raw Matched Chunk:**<br> {highlighted_text}", unsafe_allow_html=True)
-
-                                if res.get("structured_data"):
-                                    st.write("**Related Structured Budget Lines (from this document):**")
-                                    st.table(res["structured_data"])
-
-                                if st.button(f"✨ AI Explain Match", key=f"explain_{i}"):
-                                    with st.spinner("Asking Frontier Model..."):
-                                        from search import explain_match
-                                        explanation = explain_match(search_query, res['thai_text'])
-                                        st.success(explanation)
+                    # Pass min_score=0.0 to ensure the user always gets their Top K results regardless of mathematical distance
+                    st.session_state.search_results = search_budget_items(search_query, top_k=top_k, min_score=0.0)
+                    st.session_state.last_search_query = search_query
                 except Exception as e:
                     st.error(f"Search Failed. Are you using OpenAI without a valid API key? Error: {e}")
+                    st.session_state.search_results = None
         else:
             st.error("Please enter a query.")
+
+    # Render results from session state to prevent them from disappearing on nested button clicks
+    if "search_results" in st.session_state and st.session_state.search_results is not None:
+        results = st.session_state.search_results
+        query = st.session_state.get("last_search_query", search_query)
+
+        if not results:
+            st.warning("No matching results found.")
+        else:
+            st.info("💡 **How this works:** Results are found by matching the *concept* and *meaning* of your words using AI math, not just exact keywords! Scores above 0.25 indicate strong contextual relevance.")
+            st.success(f"Found {len(results)} matches!")
+            for i, res in enumerate(results):
+                # Replace matching keyword with highlighted version if exact match exists
+                highlighted_text = res['thai_text']
+                if query:
+                    highlighted_text = highlighted_text.replace(query, f"<mark style='background-color: yellow;'>{query}</mark>")
+
+                with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
+                    st.markdown(f"**Raw Matched Chunk:**<br> {highlighted_text}", unsafe_allow_html=True)
+
+                    if res.get("structured_data"):
+                        st.write("**Related Structured Budget Lines (from this document):**")
+                        st.table(res["structured_data"])
+
+                    if st.button(f"✨ AI Explain Match", key=f"explain_{i}"):
+                        with st.spinner("Asking Frontier Model..."):
+                            from search import explain_match
+                            explanation = explain_match(query, res['thai_text'])
+                            st.success(explanation)
 
 with tab2:
     st.header("Budget Trends")
@@ -355,7 +365,7 @@ with tab2:
         with col1:
             st.subheader("Budget Allocation by Ministry")
             fig1 = px.pie(filtered_df, values='Budget Amount', names='Ministry', hole=0.3)
-            st.plotly_chart(fig1, use_container_width=True)
+            st.plotly_chart(fig1, use_container_width=True) # Plotly still accepts this without warning in most versions, but we'll leave it unless it causes issues.
 
         with col2:
             st.subheader("Year-over-Year Budget Trends")
@@ -385,7 +395,7 @@ with tab3:
         if raw_df.empty:
             st.warning("No chunks found for this document.")
         else:
-            st.dataframe(raw_df, use_container_width=True)
+            st.dataframe(raw_df) # Streamlit defaults to max width natively now, deprecating use_container_width
 
 with tab4:
     st.header("Step 1 Debugging: Raw Extracted Tables")
@@ -407,7 +417,7 @@ with tab4:
                     st.subheader("Cleaned Pandas Representation (Post-Processing)")
                     # Wrap json string in io.StringIO to prevent Pandas deprecation warnings
                     df = pd.read_json(io.StringIO(t['table_json']), orient="records")
-                    st.dataframe(df, use_container_width=True)
+                    st.dataframe(df)
                 except Exception as e:
                     st.error(f"Could not render table: {e}")
 
