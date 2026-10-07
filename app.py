@@ -166,17 +166,35 @@ with tab0:
 
     if not st.session_state.processing:
         if "upload_meta" not in st.session_state:
+            current_christian_year = datetime.datetime.now().year
+            current_thai_year = current_christian_year + 543
+
+            # Initialize session state for synced years if not exists
+            if "year_be" not in st.session_state:
+                st.session_state.year_be = current_thai_year
+            if "year_ce" not in st.session_state:
+                st.session_state.year_ce = current_christian_year
+
+            def update_from_be():
+                st.session_state.year_ce = st.session_state.year_be - 543
+
+            def update_from_ce():
+                st.session_state.year_be = st.session_state.year_ce + 543
+
+            # Year inputs must be outside the form to support real-time on_change callbacks
+            col1, col2 = st.columns(2)
+            with col1:
+                st.number_input("Budget Year (BE/Thai)", min_value=2500, max_value=3500, key="year_be", on_change=update_from_be)
+            with col2:
+                st.number_input("Budget Year (CE/Christian)", min_value=1950, max_value=2950, key="year_ce", on_change=update_from_ce)
+
             with st.form("upload_form"):
                 uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
 
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    current_christian_year = datetime.datetime.now().year
-                    current_thai_year = current_christian_year + 543
-                    budget_year = st.number_input(f"Budget Year (e.g. {current_christian_year} or {current_thai_year})", min_value=2000, max_value=3000, value=current_thai_year)
-                with col2:
-                    ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
+                col3, col4 = st.columns(2)
                 with col3:
+                    ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
+                with col4:
                     doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
                 chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
@@ -186,7 +204,7 @@ with tab0:
             if submitted:
                 if uploaded_file is not None:
                     st.session_state.upload_meta = {
-                        "budget_year": budget_year,
+                        "budget_year": st.session_state.year_be,
                         "ministry": ministry,
                         "doc_type": doc_type,
                         "chunk_size": chunk_size

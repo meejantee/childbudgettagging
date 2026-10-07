@@ -200,6 +200,20 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 val = str(x).strip()
                 if val == "-":
                     return x
+
+                # We join newlines first so that mashed text block is treated linearly,
+                # then we rely strictly on the dash as the cue for a new item.
+                val_no_nl = val.replace('\n', ' ')
+                bullet_pattern = r'(?:^|\s)-\s+'
+
+                # If there are bullet points, prioritize splitting by them
+                if len(re.findall(bullet_pattern, val_no_nl)) > 0:
+                    parts = re.split(bullet_pattern, val_no_nl)
+                    clean_parts = [p.strip() for p in parts if p.strip()]
+                    if len(clean_parts) > 1:
+                        return ["- " + p for p in clean_parts]
+
+                # If no bullets, fallback to splitting by newline
                 if '\n' in val:
                     # Filter out empty strings after splitting by newline to prevent misalignment
                     parts = [v.strip() for v in val.split('\n') if v.strip()]
@@ -209,15 +223,6 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                         return parts[0]
                     else:
                         return np.nan
-
-                # We join newlines first so that mashed text block is treated linearly,
-                # then we rely strictly on the dash as the cue for a new item.
-                val_no_nl = val.replace('\n', ' ')
-                bullet_pattern = r'(?:^|\s)-\s+'
-                parts = re.split(bullet_pattern, val_no_nl)
-                clean_parts = [p.strip() for p in parts if p.strip()]
-                if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
-                    return ["- " + p for p in clean_parts]
 
                 # Smashed repeated words (e.g. "ร้อยละ ร้อยละ")
                 words = val.split()
@@ -399,6 +404,20 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                 val = str(x).strip()
                 if val == "-":
                     return x
+
+                # We join newlines first so that mashed text block is treated linearly,
+                # then we rely strictly on the dash as the cue for a new item.
+                val_no_nl = val.replace('\n', ' ')
+                bullet_pattern = r'(?:^|\s)-\s+'
+
+                # If there are bullet points, prioritize splitting by them
+                if len(re.findall(bullet_pattern, val_no_nl)) > 0:
+                    parts = re.split(bullet_pattern, val_no_nl)
+                    clean_parts = [p.strip() for p in parts if p.strip()]
+                    if len(clean_parts) > 1:
+                        return ["- " + p for p in clean_parts]
+
+                # If no bullets, fallback to splitting by newline
                 if '\n' in val:
                     # Filter out empty strings after splitting by newline to prevent misalignment
                     parts = [v.strip() for v in val.split('\n') if v.strip()]
@@ -408,15 +427,6 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                         return parts[0]
                     else:
                         return np.nan
-
-                # We join newlines first so that mashed text block is treated linearly,
-                # then we rely strictly on the dash as the cue for a new item.
-                val_no_nl = val.replace('\n', ' ')
-                bullet_pattern = r'(?:^|\s)-\s+'
-                parts = re.split(bullet_pattern, val_no_nl)
-                clean_parts = [p.strip() for p in parts if p.strip()]
-                if len(clean_parts) > 1 and len(re.findall(bullet_pattern, val)) > 1:
-                    return ["- " + p for p in clean_parts]
 
                 # Smashed repeated words (e.g. "ร้อยละ ร้อยละ")
                 words = val.split()
