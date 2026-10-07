@@ -181,25 +181,24 @@ with tab0:
             def update_from_ce():
                 st.session_state.year_be = st.session_state.year_ce + 543
 
-            # Year inputs must be outside the form to support real-time on_change callbacks
-            col1, col2 = st.columns(2)
+            uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+
+            col1, col2, col3 = st.columns(3)
             with col1:
-                st.number_input("Budget Year (BE/Thai)", min_value=2500, max_value=3500, key="year_be", on_change=update_from_be)
+                # Sub-columns to split the first block in half for the dual year inputs
+                sub1, sub2 = st.columns(2)
+                with sub1:
+                    st.number_input("Budget Year (BE)", min_value=2500, max_value=3500, key="year_be", on_change=update_from_be)
+                with sub2:
+                    st.number_input("Budget Year (CE)", min_value=1950, max_value=2950, key="year_ce", on_change=update_from_ce)
             with col2:
-                st.number_input("Budget Year (CE/Christian)", min_value=1950, max_value=2950, key="year_ce", on_change=update_from_ce)
+                ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
+            with col3:
+                doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
-            with st.form("upload_form"):
-                uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+            chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
 
-                col3, col4 = st.columns(2)
-                with col3:
-                    ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
-                with col4:
-                    doc_type = st.text_input("Document Type", value="Annual Budget Plan")
-
-                chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
-
-                submitted = st.form_submit_button("Review & Start Processing")
+            submitted = st.button("Review & Start Processing")
 
             if submitted:
                 if uploaded_file is not None:
