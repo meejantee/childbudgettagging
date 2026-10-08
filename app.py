@@ -551,6 +551,7 @@ with tab6:
         with col2:
             api_key = st.text_input("Embedding API Key", type="password", value=os.getenv("OPENAI_API_KEY", ""))
             base_url = st.text_input("Embedding API Base URL", value=os.getenv("OPENAI_BASE_URL", ""), help="e.g. http://localhost:11434/v1 for Ollama")
+            hf_token = st.text_input("Hugging Face Token (Read Only)", type="password", value=os.getenv("HF_TOKEN", ""), help="Required for faster local model downloads without rate limits")
 
         st.markdown("---")
         st.markdown("### 2. Explainability & Analysis (Frontier Chat Model)")

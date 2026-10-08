@@ -619,7 +619,15 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
 
 def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year=None, department=None):
     """Helper to generate vectors, run HITL routing, and save to database."""
-    texts_to_embed = [item["thai_text"] for item in extracted_data]
+
+    # 1. Truncate texts to prevent Token indices sequence length > 512 warnings and OOM crashes
+    # Thai characters take up roughly 1-2 tokens per character depending on the tokenizer.
+    # 2000 characters is a very safe limit for 512 token windows.
+    texts_to_embed = [item["thai_text"][:2000] for item in extracted_data]
+
+    # Update the original data array so what is saved to the DB matches what was embedded
+    for i, item in enumerate(extracted_data):
+        item["thai_text"] = texts_to_embed[i]
 
     if IS_OPENAI:
         if not openai_client:
@@ -637,17 +645,28 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE,
         sparse_vecs = [{}] * len(dense_vecs)
     elif IS_BGE:
         # BGE-M3 supports both dense and sparse native outputs
-        embeddings = model.encode(texts_to_embed, return_dense=True, return_sparse=True, return_colbert_vecs=False)
-        dense_vecs = embeddings['dense_vecs'].tolist()
-
-        # Cast numpy.float32 to native python float for JSONB serialization
+        # Add manual batching for local models to prevent ConnectionResetError on large documents
+        batch_size = 100
+        dense_vecs = []
         sparse_vecs = []
-        for weight_dict in embeddings['lexical_weights']:
-            clean_dict = {str(k): float(v) for k, v in weight_dict.items()}
-            sparse_vecs.append(clean_dict)
+
+        for i in range(0, len(texts_to_embed), batch_size):
+            batch = texts_to_embed[i:i + batch_size]
+            embeddings = model.encode(batch, return_dense=True, return_sparse=True, return_colbert_vecs=False)
+            dense_vecs.extend(embeddings['dense_vecs'].tolist())
+
+            for weight_dict in embeddings['lexical_weights']:
+                clean_dict = {str(k): float(v) for k, v in weight_dict.items()}
+                sparse_vecs.append(clean_dict)
     else:
         # Standard models (like Qwen) usually only output dense vectors by default via sentence-transformers
-        dense_vecs = model.encode(texts_to_embed).tolist()
+        batch_size = 100
+        dense_vecs = []
+        for i in range(0, len(texts_to_embed), batch_size):
+            batch = texts_to_embed[i:i + batch_size]
+            batch_dense = model.encode(batch).tolist()
+            dense_vecs.extend(batch_dense)
+
         sparse_vecs = [{}] * len(dense_vecs) # Empty sparse dict
 
     for i, item in enumerate(extracted_data):
