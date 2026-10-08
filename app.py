@@ -328,21 +328,47 @@ with tab1:
             st.info("💡 **How this works:** Results are found by matching the *concept* and *meaning* of your words using AI math, not just exact keywords! Scores above 0.25 indicate strong contextual relevance.")
             st.success(f"Found {len(results)} matches!")
             for i, res in enumerate(results):
-                # Replace matching keyword with highlighted version if exact match exists
-                highlighted_text = res['thai_text']
-                if query:
-                    highlighted_text = highlighted_text.replace(query, f"<mark style='background-color: yellow;'>{query}</mark>")
+                # We expect structured rows now
+                score = res.get("dense_score", 0)
+                page = res.get("page_number", "?")
 
-                with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
-                    st.markdown(f"**Raw Matched Chunk:**<br> {highlighted_text}", unsafe_allow_html=True)
+                # Fetch structured data
+                structured_data = res.get("structured_data", [])
 
-                    if res.get("structured_data"):
-                        st.write("**Related Structured Budget Lines (from this document):**")
-                        st.table(res["structured_data"])
+                # Title uses first row's plan/amount if available
+                title_desc = "Unknown Line"
+                if structured_data and len(structured_data) > 0:
+                    row = structured_data[0]
+                    # Format amount
+                    amount = row.get("Amount", 0)
+                    amt_str = f"{amount:,.2f}" if isinstance(amount, (int, float)) else str(amount)
+
+                    # Try to find a plan name
+                    plan_name = row.get("Project Plan") or row.get("Strategic Plan") or row.get("Master Plan") or "Budget Line"
+                    title_desc = f"{plan_name} - {amt_str} THB"
+
+                with st.expander(f"[{score}] {title_desc} (Page {page})"):
+                    if structured_data:
+                        # Clean empty columns for better UI
+                        clean_data = []
+                        for d in structured_data:
+                            clean_row = {k: v for k, v in d.items() if v is not None and str(v).strip() != ""}
+                            if clean_row:
+                                clean_data.append(clean_row)
+
+                        st.table(clean_data)
+
+                    highlighted_text = res['thai_text']
+                    if query and highlighted_text:
+                        highlighted_text = highlighted_text.replace(query, f"<mark style='background-color: yellow;'>{query}</mark>")
+
+                    if highlighted_text:
+                        st.markdown(f"**Embedded Context String:**<br> {highlighted_text}", unsafe_allow_html=True)
 
                     if st.button(f"✨ AI Explain Match", key=f"explain_{i}"):
                         with st.spinner("Asking Frontier Model..."):
                             from search import explain_match
+                            # Pass the context string for explanation
                             explanation = explain_match(query, res['thai_text'])
                             st.success(explanation)
 

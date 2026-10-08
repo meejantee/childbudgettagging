@@ -66,7 +66,8 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
     # Retrieve top K items using pgvector cosine distance on the DENSE vector
     results = (
         db.query(SemanticEmbedding)
-        .options(joinedload(SemanticEmbedding.budget_item))
+        .options(joinedload(SemanticEmbedding.budget_line_item))
+        .filter(SemanticEmbedding.budget_line_item_id != None)
         .order_by(SemanticEmbedding.vector.cosine_distance(query_dense))
         .limit(top_k)
         .all()
@@ -76,9 +77,6 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
         print("No results found.")
         db.close()
         return []
-
-    # Fetch corresponding structured BudgetLineItems for the documents and pages found
-    from models import BudgetLineItem
 
     formatted_results = []
     for emb in results:
@@ -91,23 +89,25 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
         else:
             score = 0.0
 
-        if score >= min_score:
-            # Query structured rows that exist on the same document (page numbers in structured rows aren't directly tracked yet,
-            # so we just pull the structured items for the document to show context. We will refine this later if needed.)
-            structured_lines = db.query(BudgetLineItem).filter(
-                BudgetLineItem.document_id == emb.budget_item.document_id
-            ).limit(3).all() # Just grab 3 related structured lines for context
+        if score >= min_score and emb.budget_line_item:
+            line_item = emb.budget_line_item
 
-            structured_data = [
-                {"Plan": line.strategic_plan, "Amount": line.budget_amount} for line in structured_lines
-            ]
+            structured_data = [{
+                "National Strategy": line_item.national_strategy,
+                "Master Plan": line_item.master_plan,
+                "Strategic Plan": line_item.strategic_plan,
+                "Project Plan": line_item.project_plan,
+                "Amount": line_item.budget_amount,
+                "Ministry": line_item.ministry,
+                "Year": line_item.fiscal_year
+            }]
 
             formatted_results.append({
                 "dense_score": round(score, 4),
-                "thai_text": emb.budget_item.thai_text,
-                "sparse_weights_sample": dict(list((emb.sparse_weights or {}).items())[:5]), # Just show a sample for verification
-                "page_number": emb.budget_item.page_number,
-                "bounding_box": emb.budget_item.bounding_box,
+                "thai_text": line_item.enriched_context,
+                "sparse_weights_sample": dict(list((emb.sparse_weights or {}).items())[:5]),
+                "page_number": line_item.page_number,
+                "bounding_box": None, # Removed for structured lines, could add back if needed
                 "structured_data": structured_data
             })
 

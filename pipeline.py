@@ -113,37 +113,65 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, base_page_num
 
         has_million_modifier = False
         if is_table and table_ref in raw_tables_map:
-            # Safely inject our perfectly cleaned pandas dataframe directly via Markdown!
             table_metadata = raw_tables_map[table_ref]
-            if isinstance(table_metadata, dict):
-                semantic_string = thai_normalize(table_metadata["markdown"])
-                has_million_modifier = table_metadata.get("has_million_modifier", False)
-            else:
-                semantic_string = thai_normalize(table_metadata)
+            df = table_metadata["df"]
+            has_million_modifier = table_metadata.get("has_million_modifier", False)
+
+            # Iterate through rows and create enriched context for each
+            for index, row in df.iterrows():
+                row_items = []
+                for col in df.columns:
+                    val = str(row[col]).strip()
+                    if val and val != "None":
+                        row_items.append(f"{col}: {val}")
+
+                if not row_items:
+                    continue
+
+                semantic_string = " | ".join(row_items)
+                semantic_string = thai_normalize(semantic_string)
+
+                if page_num in page_contexts:
+                    semantic_string += f" | บริบทหน้า: {page_contexts[page_num]}"
+
+                found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
+
+                # Add row data to extracted_data
+                row_data = row.to_dict()
+                extracted_data.append({
+                    "page_number": base_page_num + (page_num - 1),
+                    "thai_text": semantic_string,
+                    "numerical_data": found_numbers,
+                    "bounding_box": bbox,
+                    "is_table": is_table,
+                    "has_million_modifier": has_million_modifier,
+                    "row_data": row_data # Store structured data
+                })
         else:
             # Extract the rich text (which includes contextualized headers/metadata from Docling)
             # Apply PyThaiNLP to fix floating vowels and tone marks often corrupted in PDFs
             semantic_string = thai_normalize(chunk.text)
 
-        # Inject Page-Level Context if available (e.g., "หน่วยล้านบาท")
-        if page_num in page_contexts:
-            semantic_string += f"\n| บริบทหน้า: {page_contexts[page_num]}"
+            # Inject Page-Level Context if available (e.g., "หน่วยล้านบาท")
+            if page_num in page_contexts:
+                semantic_string += f"\n| บริบทหน้า: {page_contexts[page_num]}"
 
-        if not semantic_string or not semantic_string.strip():
-            continue
+            if not semantic_string or not semantic_string.strip():
+                continue
 
-        # Optional: Attempt to extract numbers for the HITL logic using a simple regex
-        # Look for numbers with commas, decimals, or scientific notation (e.g. 2.4e+08)
-        found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
+            # Optional: Attempt to extract numbers for the HITL logic using a simple regex
+            # Look for numbers with commas, decimals, or scientific notation (e.g. 2.4e+08)
+            found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
 
-        extracted_data.append({
-            "page_number": base_page_num + (page_num - 1),
-            "thai_text": semantic_string,
-            "numerical_data": found_numbers,
-            "bounding_box": bbox,
-            "is_table": is_table,
-            "has_million_modifier": has_million_modifier
-        })
+            extracted_data.append({
+                "page_number": base_page_num + (page_num - 1),
+                "thai_text": semantic_string,
+                "numerical_data": found_numbers,
+                "bounding_box": bbox,
+                "is_table": is_table,
+                "has_million_modifier": has_million_modifier,
+                "row_data": None
+            })
 
     return extracted_data
 
@@ -274,7 +302,7 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                 # Deduplicate identical rows caused by padding explosion to prevent redundant DB entries
                 df_dedup = df.drop_duplicates()
                 raw_tables_map[table.get_ref().cref] = {
-                    "markdown": df_dedup.to_markdown(index=False),
+                    "df": df_dedup,
                     "has_million_modifier": has_million_modifier
                 }
 
@@ -480,7 +508,7 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
                 # Deduplicate identical rows caused by padding explosion to prevent redundant DB entries
                 df_dedup = df.drop_duplicates()
                 raw_tables_map[table.get_ref().cref] = {
-                    "markdown": df_dedup.to_markdown(index=False),
+                    "df": df_dedup,
                     "has_million_modifier": has_million_modifier
                 }
 
@@ -508,20 +536,15 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
     thai_text = item["thai_text"]
     numbers = item.get("numerical_data", [])
 
-    # Heuristic: If it's a table chunk and has large numbers, try to structured it
-    # If it fails basic validation, send to HITL PendingReview
-
     is_table = item.get("is_table", False)
+    row_data = item.get("row_data")
 
-    if is_table and numbers:
+    if is_table and row_data and numbers:
         try:
-            # Simple heuristic for Thai Budgets: assume the last large number is the budget amount
-            # Remove commas and parse
+            # Look for the last number as the budget amount
             raw_num_str = numbers[-1].replace(',', '')
             raw_budget_val = float(raw_num_str)
 
-            # Check for Unit Modifiers in the text block (e.g. ล้านบาท = Millions)
-            # This is crucial because Thai budgets often abbreviate 5,500,000 as just "5.5"
             multiplier = 1.0
             text_lower = thai_text.replace(" ", "")
 
@@ -530,20 +553,44 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
 
             budget_amount = raw_budget_val * multiplier
 
-            # Additional validation: Budget amounts are usually large
             if budget_amount < 1000:
                 raise ValueError(f"Calculated budget amount ({budget_amount}) too low, likely parsed wrong column")
 
-            # Valid structured item!
+            # Extract hierarchy from columns if possible
+            # Map common column names to our schema
+            master_plan = None
+            strategic_plan = None
+            project_plan = None
+
+            for k, v in row_data.items():
+                k_lower = str(k).lower()
+                v_str = str(v).strip() if v else ""
+
+                if not v_str or v_str == "None" or v_str == "nan":
+                    continue
+
+                if "แผนแม่บท" in k_lower or "master" in k_lower:
+                    master_plan = v_str
+                elif "ยุทธศาสตร์" in k_lower or "strategic" in k_lower:
+                    strategic_plan = v_str
+                elif "แผนงาน" in k_lower or "โครงการ" in k_lower or "project" in k_lower:
+                    project_plan = v_str
+
+            # Create structured item
             structured_item = BudgetLineItem(
                 document_id=doc_id,
-                fiscal_year=budget_year or 2024, # Fallback
+                page_number=global_page,
+                fiscal_year=budget_year or 2024,
                 ministry=department or "Unknown",
-                strategic_plan="Extracted Plan", # In production, extract this from chunk metadata
-                budget_amount=budget_amount
+                national_strategy=None,  # Or parse if you find it
+                master_plan=master_plan,
+                strategic_plan=strategic_plan,
+                project_plan=project_plan,
+                budget_amount=budget_amount,
+                enriched_context=thai_text
             )
             db.add(structured_item)
-            return True, None # Handled, no pending review
+            return True, structured_item
 
         except Exception as e:
             # Failed validation - Send to HITL Queue
@@ -557,8 +604,18 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             db.add(pending)
             return False, pending
 
-    # Not a table or no numbers, just store as normal semantic text chunk for vector search
-    return True, None
+    # Not a table or no numbers, store as BudgetLineItem but with less structure (fallback)
+    # This allows it to be embedded and searched still.
+    fallback_item = BudgetLineItem(
+        document_id=doc_id,
+        page_number=global_page,
+        fiscal_year=budget_year or 2024,
+        ministry=department or "Unknown",
+        budget_amount=0.0,
+        enriched_context=thai_text
+    )
+    db.add(fallback_item)
+    return True, fallback_item
 
 def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year=None, department=None):
     """Helper to generate vectors, run HITL routing, and save to database."""
@@ -590,7 +647,7 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE,
         global_page = (start_page - 1) + item.get("page_number", 1)
 
         # 1. Run HITL Validation & Routing
-        handled, pending_obj = validate_and_route_item(item, db, doc_id, global_page, budget_year, department)
+        handled, created_item = validate_and_route_item(item, db, doc_id, global_page, budget_year, department)
 
         # 2. Save base BudgetItem and Embeddings regardless (so it's searchable)
         # Note: In strict production, you might not embed pending items until reviewed,
@@ -603,14 +660,16 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE,
             numerical_data=item.get("numerical_data", [])
         )
         db.add(budget_item)
-        db.flush() # flush to get ID without full commit yet
 
-        embedding_entry = SemanticEmbedding(
-            budget_item_id=budget_item.id,
-            vector=dense_vecs[i],
-            sparse_weights=sparse_vecs[i] # Store the lexical weights in JSONB
-        )
-        db.add(embedding_entry)
+        if handled and isinstance(created_item, BudgetLineItem):
+            db.flush() # flush to get ID without full commit yet
+
+            embedding_entry = SemanticEmbedding(
+                budget_line_item_id=created_item.id,
+                vector=dense_vecs[i],
+                sparse_weights=sparse_vecs[i] # Store the lexical weights in JSONB
+            )
+            db.add(embedding_entry)
 
     db.commit()
     if not IS_OPENAI:
