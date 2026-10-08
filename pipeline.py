@@ -625,8 +625,15 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE,
         if not openai_client:
              raise ValueError("OpenAI client not initialized. Check OPENAI_API_KEY.")
         # Request batch embeddings from OpenAI
-        response = openai_client.embeddings.create(input=texts_to_embed, model=MODEL_NAME)
-        dense_vecs = [item.embedding for item in response.data]
+        # Some custom APIs like OpenRouter or vLLM have lower batch limits (e.g. 256) than official OpenAI.
+        # We batch our requests into chunks of 100 to be safe and avoid 400 errors.
+        batch_size = 100
+        dense_vecs = []
+        for i in range(0, len(texts_to_embed), batch_size):
+            batch = texts_to_embed[i:i + batch_size]
+            response = openai_client.embeddings.create(input=batch, model=MODEL_NAME)
+            dense_vecs.extend([item.embedding for item in response.data])
+
         sparse_vecs = [{}] * len(dense_vecs)
     elif IS_BGE:
         # BGE-M3 supports both dense and sparse native outputs
