@@ -519,77 +519,117 @@ with tab6:
     st.subheader("Update Environment Settings")
     st.write("Use this form to dynamically update your local `.env` file for the next time you run the backend.")
 
-    with st.form("env_form"):
-        st.markdown("### 1. Vector Search Database (Embedding Model)")
-        st.caption("Used to index and search the PDFs mathematically.")
-        # Determine current index
-        idx = 0
-        if "gte-qwen2" in current_model.lower():
-            idx = 1
-        elif "small" in current_model.lower():
-            idx = 2
-        elif "large" in current_model.lower():
-            idx = 3
+    # Removed st.form to allow real-time interactivity (graying out fields)
+    st.markdown("### 1. Vector Search Database (Embedding Model)")
+    st.caption("Used to index and search the PDFs mathematically.")
 
-        col1, col2 = st.columns(2)
-        with col1:
-            selected_model = st.selectbox(
-                "Select Embedding Model Architecture",
-                [
-                    "BAAI/bge-m3",
-                    "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
-                    "text-embedding-3-small",
-                    "text-embedding-3-large (Recommended API)",
-                    "custom-api-model"
-                ],
-                index=idx,
-                help="Select an existing architecture or choose custom-api-model to define your own OpenAI-compatible endpoint."
-            )
+    # Determine current index accurately
+    idx = 0
+    if os.getenv("CUSTOM_API_MODEL") and "custom" not in current_model.lower() and current_model == os.getenv("CUSTOM_API_MODEL"):
+         idx = 4
+    elif "custom-api" in current_model.lower():
+        idx = 4
+    elif "gte-qwen2" in current_model.lower():
+        idx = 1
+    elif "small" in current_model.lower():
+        idx = 2
+    elif "large" in current_model.lower():
+        idx = 3
 
-            custom_model = st.text_input("Custom Embedding Model Name", value=os.getenv("CUSTOM_API_MODEL", ""), help="e.g. nomic-embed-text for Ollama")
-
-        with col2:
-            api_key = st.text_input("Embedding API Key", type="password", value=os.getenv("OPENAI_API_KEY", ""))
-            base_url = st.text_input("Embedding API Base URL", value=os.getenv("OPENAI_BASE_URL", ""), help="e.g. http://localhost:11434/v1 for Ollama")
-            hf_token = st.text_input("Hugging Face Token (Read Only)", type="password", value=os.getenv("HF_TOKEN", ""), help="Required for faster local model downloads without rate limits")
-
-        st.markdown("---")
-        st.markdown("### 2. Explainability & Analysis (Frontier Chat Model)")
-        st.caption("Used to read database search results and explain them to the user.")
-
-        chat_col1, chat_col2 = st.columns(2)
-        with chat_col1:
-            chat_model = st.text_input("Chat Model Name", value=os.getenv("CHAT_MODEL_NAME", "gpt-4o-mini"), help="e.g. nvidia/nemotron-3.5-lightning:free or gpt-4o")
-            chat_base_url = st.text_input("Chat API Base URL", value=os.getenv("CHAT_BASE_URL", ""), help="e.g. https://openrouter.ai/api/v1")
-        with chat_col2:
-            chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
-
-        st.markdown("---")
-        st.markdown("### 3. PDF Processing Engine")
-        st.caption("Choose between Local processing (Docling) or Cloud processing (LlamaParse - faster, requires API key).")
-
-        current_engine = os.getenv("EXTRACTION_ENGINE", "docling").lower()
-        engine_idx = 1 if current_engine == "llamaparse" else 0
-
-        extraction_engine = st.selectbox(
-            "Extraction Engine",
-            ["Docling (Local - Free/Unlimited)", "LlamaParse (Cloud - Fast / 1000 pages free daily)"],
-            index=engine_idx
+    col1, col2 = st.columns(2)
+    with col1:
+        selected_model = st.selectbox(
+            "Select Embedding Model Architecture",
+            [
+                "BAAI/bge-m3",
+                "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                "text-embedding-3-small",
+                "text-embedding-3-large (Recommended API)",
+                "custom-api-model"
+            ],
+            index=idx,
+            help="Select an existing architecture or choose custom-api-model to define your own OpenAI-compatible endpoint."
         )
 
-        docling_col, llama_col = st.columns(2)
-        with docling_col:
-            current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
-            mode_idx = 1 if current_docling_mode == "fast" else 0
-            docling_mode = st.selectbox(
-                "Docling Mode (If using Docling)",
-                ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
-                index=mode_idx
-            )
-        with llama_col:
-            llama_cloud_api_key = st.text_input("LlamaCloud API Key", type="password", value=os.getenv("LLAMA_CLOUD_API_KEY", ""), help="Get it at cloud.llamaindex.ai")
+        is_local = "BAAI" in selected_model or "Alibaba" in selected_model
+        is_custom = "custom-api" in selected_model
 
-        if st.form_submit_button("Save to .env"):
+        custom_model = st.text_input(
+            "Custom Embedding Model Name",
+            value=os.getenv("CUSTOM_API_MODEL", "") if is_custom else "",
+            disabled=not is_custom,
+            help="e.g. nomic-embed-text for Ollama"
+        )
+
+    with col2:
+        api_key = st.text_input(
+            "Embedding API Key",
+            type="password",
+            value=os.getenv("OPENAI_API_KEY", "") if not is_local else "",
+            disabled=is_local
+        )
+        base_url = st.text_input(
+            "Embedding API Base URL",
+            value=os.getenv("OPENAI_BASE_URL", "") if not is_local else "",
+            disabled=is_local,
+            help="e.g. http://localhost:11434/v1 for Ollama"
+        )
+        hf_token = st.text_input(
+            "Hugging Face Token (Read Only)",
+            type="password",
+            value=os.getenv("HF_TOKEN", "") if is_local else "",
+            disabled=not is_local,
+            help="Required for faster local model downloads without rate limits"
+        )
+
+    st.markdown("---")
+    st.markdown("### 2. Explainability & Analysis (Frontier Chat Model)")
+    st.caption("Used to read database search results and explain them to the user.")
+
+    chat_col1, chat_col2 = st.columns(2)
+    with chat_col1:
+        chat_model = st.text_input("Chat Model Name", value=os.getenv("CHAT_MODEL_NAME", "gpt-4o-mini"), help="e.g. nvidia/nemotron-3.5-lightning:free or gpt-4o")
+        chat_base_url = st.text_input("Chat API Base URL", value=os.getenv("CHAT_BASE_URL", ""), help="e.g. https://openrouter.ai/api/v1")
+    with chat_col2:
+        chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
+
+    st.markdown("---")
+    st.markdown("### 3. PDF Processing Engine")
+    st.caption("Choose between Local processing (Docling) or Cloud processing (LlamaParse - faster, requires API key).")
+
+    current_engine = os.getenv("EXTRACTION_ENGINE", "docling").lower()
+    engine_idx = 1 if current_engine == "llamaparse" else 0
+
+    extraction_engine = st.selectbox(
+        "Extraction Engine",
+        ["Docling (Local - Free/Unlimited)", "LlamaParse (Cloud - Fast / 1000 pages free daily)"],
+        index=engine_idx
+    )
+
+    is_docling = "Docling" in extraction_engine
+    is_llama = "LlamaParse" in extraction_engine
+
+    docling_col, llama_col = st.columns(2)
+    with docling_col:
+        current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
+        mode_idx = 1 if current_docling_mode == "fast" else 0
+        docling_mode = st.selectbox(
+            "Docling Mode (If using Docling)",
+            ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
+            index=mode_idx,
+            disabled=not is_docling
+        )
+    with llama_col:
+        llama_cloud_api_key = st.text_input(
+            "LlamaCloud API Key",
+            type="password",
+            value=os.getenv("LLAMA_CLOUD_API_KEY", "") if is_llama else "",
+            disabled=not is_llama,
+            help="Get it at cloud.llamaindex.ai"
+        )
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    if st.button("Save Settings to .env", type="primary"):
             import dotenv
             # Clean up the display name to just the actual model identifier
             clean_model_name = selected_model.split(" ")[0]

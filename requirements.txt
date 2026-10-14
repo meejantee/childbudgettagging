@@ -17,3 +17,4 @@ openai
 pythainlp
 tabulate
 streamlit-autorefresh
+llama-parse
