@@ -54,7 +54,17 @@ def get_model():
 def setup_docling_converter() -> DocumentConverter:
     """Configures Docling to explicitly use TableFormer for strict grid parsing."""
     pipeline_options = PdfPipelineOptions(do_table_structure=True)
-    pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
+
+    # Read DOCLING_MODE from environment, default to accurate
+    import os
+    docling_mode_str = os.getenv("DOCLING_MODE", "accurate").lower()
+
+    if docling_mode_str == "fast":
+        pipeline_options.table_structure_options.mode = TableFormerMode.FAST
+        print("Initialized Docling TableFormer in FAST mode.")
+    else:
+        pipeline_options.table_structure_options.mode = TableFormerMode.ACCURATE
+        print("Initialized Docling TableFormer in ACCURATE mode.")
 
     return DocumentConverter(
         allowed_formats=[InputFormat.PDF, InputFormat.DOCX],

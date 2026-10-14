@@ -564,6 +564,19 @@ with tab6:
         with chat_col2:
             chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
 
+        st.markdown("---")
+        st.markdown("### 3. PDF Processing Engine (Docling)")
+        st.caption("Determines the speed vs accuracy tradeoff for local PDF table extraction.")
+
+        current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
+        mode_idx = 1 if current_docling_mode == "fast" else 0
+
+        docling_mode = st.selectbox(
+            "Extraction Mode",
+            ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
+            index=mode_idx
+        )
+
         if st.form_submit_button("Save to .env"):
             import dotenv
             # Clean up the display name to just the actual model identifier
