@@ -565,17 +565,29 @@ with tab6:
             chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
 
         st.markdown("---")
-        st.markdown("### 3. PDF Processing Engine (Docling)")
-        st.caption("Determines the speed vs accuracy tradeoff for local PDF table extraction.")
+        st.markdown("### 3. PDF Processing Engine")
+        st.caption("Choose between Local processing (Docling) or Cloud processing (LlamaParse - faster, requires API key).")
 
-        current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
-        mode_idx = 1 if current_docling_mode == "fast" else 0
+        current_engine = os.getenv("EXTRACTION_ENGINE", "docling").lower()
+        engine_idx = 1 if current_engine == "llamaparse" else 0
 
-        docling_mode = st.selectbox(
-            "Extraction Mode",
-            ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
-            index=mode_idx
+        extraction_engine = st.selectbox(
+            "Extraction Engine",
+            ["Docling (Local - Free/Unlimited)", "LlamaParse (Cloud - Fast / 1000 pages free daily)"],
+            index=engine_idx
         )
+
+        docling_col, llama_col = st.columns(2)
+        with docling_col:
+            current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
+            mode_idx = 1 if current_docling_mode == "fast" else 0
+            docling_mode = st.selectbox(
+                "Docling Mode (If using Docling)",
+                ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
+                index=mode_idx
+            )
+        with llama_col:
+            llama_cloud_api_key = st.text_input("LlamaCloud API Key", type="password", value=os.getenv("LLAMA_CLOUD_API_KEY", ""), help="Get it at cloud.llamaindex.ai")
 
         if st.form_submit_button("Save to .env"):
             import dotenv
@@ -614,8 +626,26 @@ with tab6:
             if chat_api_key:
                 dotenv.set_key(dotenv_file, "CHAT_API_KEY", chat_api_key)
 
+            if hf_token:
+                dotenv.set_key(dotenv_file, "HF_TOKEN", hf_token)
+
+            selected_engine = "llamaparse" if "LlamaParse" in extraction_engine else "docling"
+            dotenv.set_key(dotenv_file, "EXTRACTION_ENGINE", selected_engine)
+
+            if llama_cloud_api_key:
+                dotenv.set_key(dotenv_file, "LLAMA_CLOUD_API_KEY", llama_cloud_api_key)
+
+            selected_docling = "fast" if "Fast" in docling_mode else "accurate"
+            dotenv.set_key(dotenv_file, "DOCLING_MODE", selected_docling)
+
             # Dynamically update the LIVE Python memory so the Search tab updates instantly
             os.environ["EMBEDDING_MODEL"] = clean_model_name
+            os.environ["EXTRACTION_ENGINE"] = selected_engine
+            os.environ["DOCLING_MODE"] = selected_docling
+            if llama_cloud_api_key:
+                os.environ["LLAMA_CLOUD_API_KEY"] = llama_cloud_api_key
+            if hf_token:
+                os.environ["HF_TOKEN"] = hf_token
             if api_key:
                 os.environ["OPENAI_API_KEY"] = api_key
             if base_url:

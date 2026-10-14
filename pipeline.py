@@ -328,6 +328,84 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
 
     return extracted_data, raw_tables_data
 
+def extract_with_llamaparse(file_path: str) -> List[Dict[str, Any]]:
+    """Extracts tables and text using LlamaParse API."""
+    import os
+    import re
+    from llama_parse import LlamaParse
+    import pandas as pd
+    from io import StringIO
+    from pythainlp.util import normalize as thai_normalize
+
+    api_key = os.getenv("LLAMA_CLOUD_API_KEY")
+    if not api_key:
+        raise ValueError("LLAMA_CLOUD_API_KEY is not set but LlamaParse is selected as the extraction engine.")
+
+    print("Uploading file to LlamaParse...")
+    parser = LlamaParse(
+        api_key=api_key,
+        result_type="markdown",
+        verbose=True
+    )
+
+    # LlamaParse returns a list of Document objects
+    documents = parser.load_data(file_path)
+
+    if not documents:
+        print("LlamaParse returned no documents.")
+        return []
+
+    extracted_data = []
+
+    for doc in documents:
+        # We don't get page-by-page bounding boxes easily from LlamaParse's default markdown out
+        # but we can parse the markdown tables it provides.
+        text = doc.text
+
+        # Simple heuristic to split text blocks by headers or tables
+        # Look for markdown tables
+        table_pattern = r'(\|.*?\|\n\|[-| :]+\|\n(?:\|.*?\|\n)+)'
+        tables = re.findall(table_pattern, text)
+
+        for table_md in tables:
+            try:
+                # Convert markdown table to pandas
+                df = pd.read_csv(StringIO(table_md), sep='|').dropna(how='all', axis=1).dropna(how='all', axis=0)
+
+                # Clean up column names from markdown artifacts
+                df.columns = [col.strip() if isinstance(col, str) else col for col in df.columns]
+
+                # Iterate rows similar to docling
+                for index, row in df.iterrows():
+                    row_items = []
+                    for col in df.columns:
+                        if "Unnamed" in str(col): continue
+                        val = str(row[col]).strip()
+                        if val and val != "None" and val != "nan" and not set(val).issubset({'-', ' '}):
+                            row_items.append(f"{col}: {val}")
+
+                    if not row_items:
+                        continue
+
+                    semantic_string = " | ".join(row_items)
+                    semantic_string = thai_normalize(semantic_string)
+
+                    found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
+
+                    extracted_data.append({
+                        "page_number": 1, # LlamaParse markdown strips page numbers often, fallback to 1
+                        "thai_text": semantic_string,
+                        "numerical_data": found_numbers,
+                        "bounding_box": None,
+                        "is_table": True,
+                        "has_million_modifier": False,
+                        "row_data": row.to_dict()
+                    })
+            except Exception as e:
+                print(f"Failed to parse a LlamaParse table: {e}")
+
+    return extracted_data
+
 def process_file(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 50, stop_event=None):
     """
     Main pipeline to extract data using docling, embed dense/sparse vectors, and save to DB.
@@ -337,7 +415,10 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
     model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
 
     db = SessionLocal()
-    converter = setup_docling_converter()
+
+    extraction_engine = os.getenv("EXTRACTION_ENGINE", "docling").lower()
+    if extraction_engine == "docling":
+        converter = setup_docling_converter()
 
     # Check file extension
     filename = os.path.basename(file_path)
@@ -388,7 +469,16 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
 
     total_extracted = 0
 
-    if is_pdf:
+    if extraction_engine == "llamaparse":
+        print(f"Using LlamaParse to process {filename} in the cloud...")
+        extracted_data = extract_with_llamaparse(file_path)
+
+        if extracted_data:
+            print(f"Extracted {len(extracted_data)} rows via LlamaParse. Generating embeddings...")
+            save_embeddings_to_db(db, raw_doc.id, extracted_data, 1, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year, department)
+            total_extracted += len(extracted_data)
+
+    elif is_pdf:
         # PDF execution path (RAM safe chunking)
         from PyPDF2 import PdfReader
         reader = PdfReader(file_path)
