@@ -1,28 +1,51 @@
-from sqlalchemy import text, inspect
-from models import engine
+import os
+import psycopg2
+from dotenv import load_dotenv
+
+load_dotenv()
 
 def run_migration():
-    print("Connecting to the database to alter the schema...")
+    DB_USER = os.getenv("DB_USER", "unicef_user")
+    DB_PASSWORD = os.getenv("DB_PASSWORD", "unicef_password")
+    DB_HOST = os.getenv("DB_HOST", "localhost")
+    DB_PORT = os.getenv("DB_PORT", "5432")
+    DB_NAME = os.getenv("DB_NAME", "unicef_budget")
+
     try:
-        # Check for column existence before opening transaction
-        inspector = inspect(engine)
-        columns = [c['name'] for c in inspector.get_columns('raw_documents')]
-        has_raw_tables = 'raw_tables' in columns
+        conn = psycopg2.connect(
+            dbname=DB_NAME,
+            user=DB_USER,
+            password=DB_PASSWORD,
+            host=DB_HOST,
+            port=DB_PORT
+        )
+        conn.autocommit = True
+        cur = conn.cursor()
 
-        with engine.begin() as conn:
-            # 1. Safely alter the budget amount column type to DOUBLE PRECISION (Float)
-            conn.execute(text("ALTER TABLE budget_line_items ALTER COLUMN budget_amount TYPE DOUBLE PRECISION;"))
-            print("✅ Successfully updated 'budget_amount' to FLOAT in the database!")
+        migrations = [
+            "ALTER TABLE budget_line_items ALTER COLUMN budget_amount TYPE NUMERIC(20, 2);",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS page_number INTEGER;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS hierarchy_path JSONB;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS hierarchy_breadcrumb TEXT;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS project_name TEXT;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS pf4c_pillar VARCHAR DEFAULT 'Non-Child';",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS relevance_tier VARCHAR DEFAULT 'Unrelated';",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS similarity_confidence DOUBLE PRECISION;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS is_summary_row BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE raw_documents ADD COLUMN IF NOT EXISTS raw_tables JSON;"
+        ]
 
-            # 2. Add the new raw_tables JSON column to raw_documents for the UI debugging view
-            if not has_raw_tables:
-                conn.execute(text("ALTER TABLE raw_documents ADD COLUMN raw_tables JSON;"))
-                print("✅ Successfully added 'raw_tables' column to the database!")
-            else:
-                print("✅ Column 'raw_tables' already exists.")
+        for query in migrations:
+            print(f"Executing: {query}")
+            cur.execute(query)
+
+        print("Migration completed successfully.")
+        cur.close()
+        conn.close()
 
     except Exception as e:
-        print(f"❌ Error during migration: {e}")
+        print(f"Migration failed: {e}")
 
 if __name__ == "__main__":
     run_migration()

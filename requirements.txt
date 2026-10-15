@@ -8,7 +8,7 @@ numpy
 docling
 pandas
 FlagEmbedding
-PyPDF2
+pypdf
 streamlit
 plotly
 sentence-transformers

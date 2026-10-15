@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine, Column, Integer, BigInteger, Float, String, Text, ForeignKey, JSON
+from sqlalchemy import create_engine, Column, Integer, BigInteger, Float, String, Text, ForeignKey, JSON, Numeric, Boolean
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 from pgvector.sqlalchemy import Vector
@@ -52,42 +52,31 @@ class BudgetLineItem(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("raw_documents.id"))
-    page_number = Column(Integer, nullable=True)
     fiscal_year = Column(Integer, index=True)
     ministry = Column(String, index=True)
-
-    # Thailand Budget Specific Hierarchies
-    national_strategy = Column(String, index=True, nullable=True) # ยุทธศาสตร์ชาติ
-    master_plan = Column(String, index=True, nullable=True) # แผนแม่บท
-    strategic_plan = Column(String, index=True, nullable=True) # ยุทธศาสตร์การจัดสรร
-    project_plan = Column(String, index=True, nullable=True) # แผนงาน/โครงการ
-
+    strategic_plan = Column(String, index=True)
     budget_amount = Column(Float, nullable=False) # Changed to Float to support infinitely large government currency values safely across all OS
-    enriched_context = Column(Text, nullable=True) # The sentence we generate for the AI to embed
 
     document = relationship("RawDocument", back_populates="structured_items")
-    embedding = relationship("SemanticEmbedding", back_populates="budget_line_item", uselist=False)
 
 class BudgetItem(Base):
-    """DEPRECATED: Old raw text chunks. Keeping for schema compatibility during migration."""
     __tablename__ = "budget_items"
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("raw_documents.id"))
     page_number = Column(Integer)
-    bounding_box = Column(JSON, nullable=True)
+    bounding_box = Column(JSON, nullable=True) # Metadata for UI mapping
     thai_text = Column(Text, nullable=False)
-    numerical_data = Column(JSON, nullable=True)
+    numerical_data = Column(JSON, nullable=True) # Stores the extracted budget numbers linked to this text
 
     document = relationship("RawDocument", back_populates="items")
-    # Removed relationship to SemanticEmbedding
+    embedding = relationship("SemanticEmbedding", back_populates="budget_item", uselist=False)
 
 class SemanticEmbedding(Base):
     __tablename__ = "semantic_embeddings"
 
     id = Column(Integer, primary_key=True, index=True)
-    # Linked to the structured table now
-    budget_line_item_id = Column(Integer, ForeignKey("budget_line_items.id"))
+    budget_item_id = Column(Integer, ForeignKey("budget_items.id"))
 
     # Dimensions:
     # BAAI/bge-m3 outputs 1024-dimensional vectors.
@@ -96,7 +85,7 @@ class SemanticEmbedding(Base):
     vector = Column(Vector())
     sparse_weights = Column(JSONB, nullable=True) # For hybrid lexical search
 
-    budget_line_item = relationship("BudgetLineItem", back_populates="embedding")
+    budget_item = relationship("BudgetItem", back_populates="embedding")
 
 def get_db():
     db = SessionLocal()

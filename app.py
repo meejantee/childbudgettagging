@@ -6,56 +6,11 @@ import json
 import io
 import time
 import tempfile
-import datetime
-from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument, engine, Base
+from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument
 from search import search_budget_items
 from pipeline import process_file
-from sqlalchemy import text
-import threading
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
-
-class PipelineThread(threading.Thread):
-    def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
-        super().__init__()
-        self.file_path = file_path
-        self.budget_year = budget_year
-        self.department = department
-        self.doc_type = doc_type
-        self.chunk_size = chunk_size
-        self.exception = None
-        self.success = False
-        self.is_done = False
-        self.stop_event = threading.Event()
-
-    def run(self):
-        try:
-            process_file(
-                self.file_path,
-                budget_year=self.budget_year,
-                department=self.department,
-                doc_type=self.doc_type,
-                chunk_size=self.chunk_size,
-                stop_event=self.stop_event
-            )
-            self.success = True
-        except BaseException as e:
-            self.exception = e
-        finally:
-            self.is_done = True
-
-# Ensure the database tables exist on startup
-@st.cache_resource
-def init_db():
-    try:
-        with engine.connect() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-            conn.commit()
-        Base.metadata.create_all(bind=engine)
-    except Exception as e:
-        print(f"Warning: Could not initialize DB tables: {e}")
-
-init_db()
 
 def get_budget_data():
     db = SessionLocal()
@@ -166,44 +121,25 @@ with tab0:
 
     if not st.session_state.processing:
         if "upload_meta" not in st.session_state:
-            current_christian_year = datetime.datetime.now().year
-            current_thai_year = current_christian_year + 543
+            with st.form("upload_form"):
+                uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
 
-            # Initialize session state for synced years if not exists
-            if "year_be" not in st.session_state:
-                st.session_state.year_be = current_thai_year
-            if "year_ce" not in st.session_state:
-                st.session_state.year_ce = current_christian_year
+                col1, col2, col3 = st.columns(3)
+                with col1:
+                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
+                with col2:
+                    ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
+                with col3:
+                    doc_type = st.text_input("Document Type", value="Annual Budget Plan")
 
-            def update_from_be():
-                st.session_state.year_ce = st.session_state.year_be - 543
+                chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
 
-            def update_from_ce():
-                st.session_state.year_be = st.session_state.year_ce + 543
-
-            uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
-
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                # Sub-columns to split the first block in half for the dual year inputs
-                sub1, sub2 = st.columns(2)
-                with sub1:
-                    st.number_input("Budget Year (BE)", min_value=2500, max_value=3500, key="year_be", on_change=update_from_be)
-                with sub2:
-                    st.number_input("Budget Year (CE)", min_value=1950, max_value=2950, key="year_ce", on_change=update_from_ce)
-            with col2:
-                ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
-            with col3:
-                doc_type = st.text_input("Document Type", value="Annual Budget Plan")
-
-            chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
-
-            submitted = st.button("Review & Start Processing")
+                submitted = st.form_submit_button("Review & Start Processing")
 
             if submitted:
                 if uploaded_file is not None:
                     st.session_state.upload_meta = {
-                        "budget_year": st.session_state.year_be,
+                        "budget_year": budget_year,
                         "ministry": ministry,
                         "doc_type": doc_type,
                         "chunk_size": chunk_size
@@ -232,65 +168,109 @@ with tab0:
                     st.rerun()
 
     if st.session_state.processing:
-        st.info("Pipeline is processing your document in the background. Upload form hidden to prevent duplicates.")
+        st.info("Pipeline is locked and running. Upload form hidden to prevent duplicates.")
 
+        stop_button_placeholder = st.empty()
         timer_placeholder = st.empty()
 
-        # Only start the thread if it hasn't been started yet
-        if "pipeline_started" not in st.session_state:
-            # Save file to a simple persistent uploads directory
-            safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
-            uploads_dir = os.path.join(os.getcwd(), "uploads")
-            os.makedirs(uploads_dir, exist_ok=True)
-            file_path = os.path.join(uploads_dir, safe_filename)
+        if stop_button_placeholder.button("🛑 Stop Processing Early (Safe Halt)"):
+            st.session_state.stop_requested = True
+            st.toast("Stop requested! Will halt after current chunk completes...")
 
-            with open(file_path, "wb") as f:
+        import threading
+
+        class PipelineThread(threading.Thread):
+            def __init__(self, file_path, budget_year, department, doc_type, chunk_size):
+                super().__init__()
+                self.file_path = file_path
+                self.budget_year = budget_year
+                self.department = department
+                self.doc_type = doc_type
+                self.chunk_size = chunk_size
+                self.exception = None
+                self.success = False
+                self.stop_event = threading.Event()
+
+            def run(self):
+                try:
+                    process_file(
+                        self.file_path,
+                        budget_year=self.budget_year,
+                        department=self.department,
+                        doc_type=self.doc_type,
+                        chunk_size=self.chunk_size,
+                        stop_event=self.stop_event
+                    )
+                    self.success = True
+                except Exception as e:
+                    self.exception = e
+
+        # Only start the thread if it hasn't been started yet
+        if "pipeline_thread" not in st.session_state:
+            # We must use a predictable persistent temp file path based on the filename
+            # so the pipeline's resume logic can identify it properly.
+            # Using basename to prevent path traversal risks
+            safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
+            tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
+
+            with open(tmp_path, "wb") as f:
                 f.write(st.session_state.uploaded_file.getvalue())
 
-            # Start the background pipeline thread
             st.session_state.pipeline_thread = PipelineThread(
-                file_path=file_path,
+                file_path=tmp_path,
                 budget_year=int(st.session_state.upload_meta['budget_year']),
                 department=st.session_state.upload_meta['ministry'],
                 doc_type=st.session_state.upload_meta['doc_type'],
                 chunk_size=int(st.session_state.upload_meta['chunk_size'])
             )
-            st.session_state.pipeline_thread.start()
-
-            st.session_state.pipeline_started = True
-            st.session_state.file_path = file_path
             st.session_state.start_time = time.time()
-            st.session_state.pipeline_done = False
+            st.session_state.stop_requested = False
+            st.session_state.tmp_path = tmp_path
+
+            st.session_state.pipeline_thread.start()
 
         pipeline_thread = st.session_state.pipeline_thread
 
-        if not pipeline_thread.is_done:
-            elapsed = int(time.time() - st.session_state.start_time)
-            mins, secs = divmod(elapsed, 60)
-            hours, mins = divmod(mins, 60)
-            time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
-            timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Pipeline is running smoothly. You can freely browse other tabs while you wait!*")
+        # UI Loop
+        if pipeline_thread.is_alive():
+            if st.session_state.get("stop_requested"):
+                pipeline_thread.stop_event.set()
+                timer_placeholder.warning("⏳ Halting... Please wait for the current chunk to finish saving to database.")
+            else:
+                elapsed = int(time.time() - st.session_state.start_time)
+                mins, secs = divmod(elapsed, 60)
+                hours, mins = divmod(mins, 60)
+                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+                timer_placeholder.info(f"⏳ **Processing Time:** {time_str}\n\n*Please do not close this tab. Processing an 850-page PDF can take 2-4 hours on a laptop CPU.*")
 
             from streamlit_autorefresh import st_autorefresh
             st_autorefresh(interval=1000, key="timer_refresh")
-        else:
-            if not st.session_state.get("pipeline_done"):
-                st.session_state.end_time = time.time()
-                st.session_state.pipeline_done = True
 
-            elapsed = int(st.session_state.end_time - st.session_state.start_time)
-            mins, secs = divmod(elapsed, 60)
-            hours, mins = divmod(mins, 60)
-            time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+        # Clean up UI post-processing (thread has finished)
+        timer_placeholder.empty()
+        stop_button_placeholder.empty()
 
-            if pipeline_thread.success:
-                st.success(f"✅ Pipeline completed successfully in {time_str}!")
+        if pipeline_thread.success:
+            if st.session_state.get("stop_requested"):
+                st.warning("⚠️ Processing stopped early. You can upload the same file again later to resume progress.")
             else:
-                st.error(f"Pipeline failed after {time_str}: {str(pipeline_thread.exception)}")
+                end_time = time.time()
+                elapsed = int(end_time - st.session_state.start_time)
+                mins, secs = divmod(elapsed, 60)
+                hours, mins = divmod(mins, 60)
+                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+
+                st.success(f"✅ Pipeline completed successfully in {time_str}!")
+                st.info("You can now browse the results in the other tabs.")
+        else:
+            st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
+
+        if os.path.exists(st.session_state.tmp_path):
+            os.remove(st.session_state.tmp_path)
 
         # Reset State
         if st.button("Process Another Document"):
-            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_started", "pipeline_thread", "start_time", "end_time", "pipeline_done", "file_path"]:
+            for key in ["processing", "upload_meta", "uploaded_file", "pipeline_thread", "start_time", "stop_requested", "tmp_path"]:
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -301,76 +281,27 @@ with tab1:
     with col1:
         search_query = st.text_input("Enter search query (e.g., 'human trafficking', 'เด็กปฐมวัย')")
     with col2:
-        top_k = st.number_input("Max Results to return", min_value=1, max_value=50, value=10)
+        min_score = st.slider("Minimum Relevance Score", min_value=0.0, max_value=1.0, value=0.4, step=0.05)
+        top_k = st.number_input("Max Results", min_value=1, max_value=50, value=10)
 
-    # Use a button to trigger search and save it into session state
     if st.button("Search Database", type="primary"):
         if search_query:
             with st.spinner("Searching vectors..."):
                 try:
-                    # Pass min_score=0.0 to ensure the user always gets their Top K results regardless of mathematical distance
-                    st.session_state.search_results = search_budget_items(search_query, top_k=top_k, min_score=0.0)
-                    st.session_state.last_search_query = search_query
+                    results = search_budget_items(search_query, top_k=top_k, min_score=min_score)
+
+                    if not results:
+                        st.warning("No matching results found above the minimum score.")
+                    else:
+                        st.success(f"Found {len(results)} matches!")
+                        for res in results:
+                            with st.expander(f"Score: {res['dense_score']} | Page {res['page_number']}"):
+                                st.write(f"**Text:** {res['thai_text']}")
+                                st.write(f"**Bounding Box:** {res['bounding_box']}")
                 except Exception as e:
                     st.error(f"Search Failed. Are you using OpenAI without a valid API key? Error: {e}")
-                    st.session_state.search_results = None
         else:
             st.error("Please enter a query.")
-
-    # Render results from session state to prevent them from disappearing on nested button clicks
-    if "search_results" in st.session_state and st.session_state.search_results is not None:
-        results = st.session_state.search_results
-        query = st.session_state.get("last_search_query", search_query)
-
-        if not results:
-            st.warning("No matching results found.")
-        else:
-            st.info("💡 **How this works:** Results are found by matching the *concept* and *meaning* of your words using AI math, not just exact keywords! Scores above 0.25 indicate strong contextual relevance.")
-            st.success(f"Found {len(results)} matches!")
-            for i, res in enumerate(results):
-                # We expect structured rows now
-                score = res.get("dense_score", 0)
-                page = res.get("page_number", "?")
-
-                # Fetch structured data
-                structured_data = res.get("structured_data", [])
-
-                # Title uses first row's plan/amount if available
-                title_desc = "Unknown Line"
-                if structured_data and len(structured_data) > 0:
-                    row = structured_data[0]
-                    # Format amount
-                    amount = row.get("Amount", 0)
-                    amt_str = f"{amount:,.2f}" if isinstance(amount, (int, float)) else str(amount)
-
-                    # Try to find a plan name
-                    plan_name = row.get("Project Plan") or row.get("Strategic Plan") or row.get("Master Plan") or "Budget Line"
-                    title_desc = f"{plan_name} - {amt_str} THB"
-
-                with st.expander(f"[{score}] {title_desc} (Page {page})"):
-                    if structured_data:
-                        # Clean empty columns for better UI
-                        clean_data = []
-                        for d in structured_data:
-                            clean_row = {k: v for k, v in d.items() if v is not None and str(v).strip() != ""}
-                            if clean_row:
-                                clean_data.append(clean_row)
-
-                        st.table(clean_data)
-
-                    highlighted_text = res['thai_text']
-                    if query and highlighted_text:
-                        highlighted_text = highlighted_text.replace(query, f"<mark style='background-color: yellow;'>{query}</mark>")
-
-                    if highlighted_text:
-                        st.markdown(f"**Embedded Context String:**<br> {highlighted_text}", unsafe_allow_html=True)
-
-                    if st.button(f"✨ AI Explain Match", key=f"explain_{i}"):
-                        with st.spinner("Asking Frontier Model..."):
-                            from search import explain_match
-                            # Pass the context string for explanation
-                            explanation = explain_match(query, res['thai_text'])
-                            st.success(explanation)
 
 with tab2:
     st.header("Budget Trends")
@@ -391,7 +322,7 @@ with tab2:
         with col1:
             st.subheader("Budget Allocation by Ministry")
             fig1 = px.pie(filtered_df, values='Budget Amount', names='Ministry', hole=0.3)
-            st.plotly_chart(fig1, use_container_width=True) # Plotly still accepts this without warning in most versions, but we'll leave it unless it causes issues.
+            st.plotly_chart(fig1, use_container_width=True)
 
         with col2:
             st.subheader("Year-over-Year Budget Trends")
@@ -421,7 +352,7 @@ with tab3:
         if raw_df.empty:
             st.warning("No chunks found for this document.")
         else:
-            st.dataframe(raw_df) # Streamlit defaults to max width natively now, deprecating use_container_width
+            st.dataframe(raw_df, use_container_width=True)
 
 with tab4:
     st.header("Step 1 Debugging: Raw Extracted Tables")
@@ -443,7 +374,7 @@ with tab4:
                     st.subheader("Cleaned Pandas Representation (Post-Processing)")
                     # Wrap json string in io.StringIO to prevent Pandas deprecation warnings
                     df = pd.read_json(io.StringIO(t['table_json']), orient="records")
-                    st.dataframe(df)
+                    st.dataframe(df, use_container_width=True)
                 except Exception as e:
                     st.error(f"Could not render table: {e}")
 
@@ -519,117 +450,37 @@ with tab6:
     st.subheader("Update Environment Settings")
     st.write("Use this form to dynamically update your local `.env` file for the next time you run the backend.")
 
-    # Removed st.form to allow real-time interactivity (graying out fields)
-    st.markdown("### 1. Vector Search Database (Embedding Model)")
-    st.caption("Used to index and search the PDFs mathematically.")
+    with st.form("env_form"):
+        # Determine current index
+        idx = 0
+        if "gte-qwen2" in current_model.lower():
+            idx = 1
+        elif "small" in current_model.lower():
+            idx = 2
+        elif "large" in current_model.lower():
+            idx = 3
 
-    # Determine current index accurately
-    idx = 0
-    if os.getenv("CUSTOM_API_MODEL") and "custom" not in current_model.lower() and current_model == os.getenv("CUSTOM_API_MODEL"):
-         idx = 4
-    elif "custom-api" in current_model.lower():
-        idx = 4
-    elif "gte-qwen2" in current_model.lower():
-        idx = 1
-    elif "small" in current_model.lower():
-        idx = 2
-    elif "large" in current_model.lower():
-        idx = 3
+        col1, col2 = st.columns(2)
+        with col1:
+            selected_model = st.selectbox(
+                "Select Embedding Model Architecture",
+                [
+                    "BAAI/bge-m3",
+                    "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+                    "text-embedding-3-small",
+                    "text-embedding-3-large (Recommended API)",
+                    "custom-api-model"
+                ],
+                index=idx
+            )
 
-    col1, col2 = st.columns(2)
-    with col1:
-        selected_model = st.selectbox(
-            "Select Embedding Model Architecture",
-            [
-                "BAAI/bge-m3",
-                "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
-                "text-embedding-3-small",
-                "text-embedding-3-large (Recommended API)",
-                "custom-api-model"
-            ],
-            index=idx,
-            help="Select an existing architecture or choose custom-api-model to define your own OpenAI-compatible endpoint."
-        )
+            custom_model = st.text_input("Custom Model Name (if using custom-api-model)", value=os.getenv("CUSTOM_API_MODEL", ""))
 
-        is_local = "BAAI" in selected_model or "Alibaba" in selected_model
-        is_custom = "custom-api" in selected_model
+        with col2:
+            api_key = st.text_input("API Key (sk-...)", type="password", value=os.getenv("OPENAI_API_KEY", ""))
+            base_url = st.text_input("API Base URL (e.g. http://localhost:11434/v1 for Ollama/vLLM)", value=os.getenv("OPENAI_BASE_URL", ""))
 
-        custom_model = st.text_input(
-            "Custom Embedding Model Name",
-            value=os.getenv("CUSTOM_API_MODEL", "") if is_custom else "",
-            disabled=not is_custom,
-            help="e.g. nomic-embed-text for Ollama"
-        )
-
-    with col2:
-        api_key = st.text_input(
-            "Embedding API Key",
-            type="password",
-            value=os.getenv("OPENAI_API_KEY", "") if not is_local else "",
-            disabled=is_local
-        )
-        base_url = st.text_input(
-            "Embedding API Base URL",
-            value=os.getenv("OPENAI_BASE_URL", "") if not is_local else "",
-            disabled=is_local,
-            help="e.g. http://localhost:11434/v1 for Ollama"
-        )
-        hf_token = st.text_input(
-            "Hugging Face Token (Read Only)",
-            type="password",
-            value=os.getenv("HF_TOKEN", "") if is_local else "",
-            disabled=not is_local,
-            help="Required for faster local model downloads without rate limits"
-        )
-
-    st.markdown("---")
-    st.markdown("### 2. Explainability & Analysis (Frontier Chat Model)")
-    st.caption("Used to read database search results and explain them to the user.")
-
-    chat_col1, chat_col2 = st.columns(2)
-    with chat_col1:
-        chat_model = st.text_input("Chat Model Name", value=os.getenv("CHAT_MODEL_NAME", "gpt-4o-mini"), help="e.g. nvidia/nemotron-3.5-lightning:free or gpt-4o")
-        chat_base_url = st.text_input("Chat API Base URL", value=os.getenv("CHAT_BASE_URL", ""), help="e.g. https://openrouter.ai/api/v1")
-    with chat_col2:
-        chat_api_key = st.text_input("Chat API Key", type="password", value=os.getenv("CHAT_API_KEY", ""), help="Your OpenRouter or OpenAI Key")
-
-    st.markdown("---")
-    st.markdown("### 3. PDF Processing Engine")
-    st.caption("Choose between Local processing (Docling) or Cloud processing (LlamaParse - faster, requires API key).")
-
-    current_engine = os.getenv("EXTRACTION_ENGINE", "docling").lower()
-    engine_idx = 1 if current_engine == "llamaparse" else 0
-
-    extraction_engine = st.selectbox(
-        "Extraction Engine",
-        ["Docling (Local - Free/Unlimited)", "LlamaParse (Cloud - Fast / 1000 pages free daily)"],
-        index=engine_idx
-    )
-
-    is_docling = "Docling" in extraction_engine
-    is_llama = "LlamaParse" in extraction_engine
-
-    docling_col, llama_col = st.columns(2)
-    with docling_col:
-        current_docling_mode = os.getenv("DOCLING_MODE", "accurate").lower()
-        mode_idx = 1 if current_docling_mode == "fast" else 0
-        docling_mode = st.selectbox(
-            "Docling Mode (If using Docling)",
-            ["Accurate (Default, deep learning vision models)", "Fast (Heuristics, better for 100+ pages)"],
-            index=mode_idx,
-            disabled=not is_docling
-        )
-    with llama_col:
-        llama_cloud_api_key = st.text_input(
-            "LlamaCloud API Key",
-            type="password",
-            value=os.getenv("LLAMA_CLOUD_API_KEY", "") if is_llama else "",
-            disabled=not is_llama,
-            help="Get it at cloud.llamaindex.ai"
-        )
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("Save Settings to .env", type="primary"):
+        if st.form_submit_button("Save to .env"):
             import dotenv
             # Clean up the display name to just the actual model identifier
             clean_model_name = selected_model.split(" ")[0]
@@ -645,11 +496,6 @@ with tab6:
 
             dotenv.set_key(dotenv_file, "EMBEDDING_MODEL", clean_model_name)
 
-            # If the user selected custom-api-model but we don't have an environment variable to store the text input itself permanently across UI reloads,
-            # we should add one so it repopulates next time.
-            if selected_model.startswith("custom-api"):
-                dotenv.set_key(dotenv_file, "CUSTOM_API_MODEL", custom_model)
-
             if api_key:
                 dotenv.set_key(dotenv_file, "OPENAI_API_KEY", api_key)
             if base_url:
@@ -657,49 +503,14 @@ with tab6:
             elif "OPENAI_BASE_URL" in os.environ:
                 dotenv.unset_key(dotenv_file, "OPENAI_BASE_URL")
 
-            if chat_model:
-                dotenv.set_key(dotenv_file, "CHAT_MODEL_NAME", chat_model)
-            if chat_base_url:
-                dotenv.set_key(dotenv_file, "CHAT_BASE_URL", chat_base_url)
-            elif "CHAT_BASE_URL" in os.environ:
-                dotenv.unset_key(dotenv_file, "CHAT_BASE_URL")
-            if chat_api_key:
-                dotenv.set_key(dotenv_file, "CHAT_API_KEY", chat_api_key)
-
-            if hf_token:
-                dotenv.set_key(dotenv_file, "HF_TOKEN", hf_token)
-
-            selected_engine = "llamaparse" if "LlamaParse" in extraction_engine else "docling"
-            dotenv.set_key(dotenv_file, "EXTRACTION_ENGINE", selected_engine)
-
-            if llama_cloud_api_key:
-                dotenv.set_key(dotenv_file, "LLAMA_CLOUD_API_KEY", llama_cloud_api_key)
-
-            selected_docling = "fast" if "Fast" in docling_mode else "accurate"
-            dotenv.set_key(dotenv_file, "DOCLING_MODE", selected_docling)
-
             # Dynamically update the LIVE Python memory so the Search tab updates instantly
             os.environ["EMBEDDING_MODEL"] = clean_model_name
-            os.environ["EXTRACTION_ENGINE"] = selected_engine
-            os.environ["DOCLING_MODE"] = selected_docling
-            if llama_cloud_api_key:
-                os.environ["LLAMA_CLOUD_API_KEY"] = llama_cloud_api_key
-            if hf_token:
-                os.environ["HF_TOKEN"] = hf_token
             if api_key:
                 os.environ["OPENAI_API_KEY"] = api_key
             if base_url:
                 os.environ["OPENAI_BASE_URL"] = base_url
             else:
                 os.environ.pop("OPENAI_BASE_URL", None)
-
-            os.environ["CHAT_MODEL_NAME"] = chat_model
-            if chat_base_url:
-                os.environ["CHAT_BASE_URL"] = chat_base_url
-            else:
-                os.environ.pop("CHAT_BASE_URL", None)
-            if chat_api_key:
-                os.environ["CHAT_API_KEY"] = chat_api_key
 
             st.toast("Settings Saved! Restarting UI...")
             st.rerun() # Forces Streamlit to instantly reload the app with the new environment variables

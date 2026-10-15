@@ -64,91 +64,71 @@ def search_budget_items(query: str, top_k: int = 5, min_score: float = 0.0):
         query_sparse = {}
 
     # Retrieve top K items using pgvector cosine distance on the DENSE vector
-    results = (
-        db.query(SemanticEmbedding)
+    # We query top_k * 3 to give us a pool to rescore using hybrid (sparse) matching
+    results_with_scores = (
+        db.query(
+            SemanticEmbedding,
+            (1 - SemanticEmbedding.vector.cosine_distance(query_dense)).label("dense_score")
+        )
         .options(joinedload(SemanticEmbedding.budget_line_item))
         .filter(SemanticEmbedding.budget_line_item_id != None)
         .order_by(SemanticEmbedding.vector.cosine_distance(query_dense))
-        .limit(top_k)
+        .limit(top_k * 3)
         .all()
     )
 
-    if not results:
+    if not results_with_scores:
         print("No results found.")
         db.close()
         return []
 
-    formatted_results = []
-    for emb in results:
-        emb_vec = emb.vector
-        if emb_vec is not None:
-            dot_product = np.dot(query_dense, emb_vec)
-            norm1 = np.linalg.norm(query_dense)
-            norm2 = np.linalg.norm(emb_vec)
-            score = dot_product / (norm1 * norm2) if norm1 > 0 and norm2 > 0 else 0.0
+    # Hybrid Scoring
+    hybrid_results = []
+    for emb, dense_score in results_with_scores:
+        # Calculate sparse score
+        if query_sparse and emb.sparse_weights:
+            sparse_raw = sum(
+                float(query_sparse.get(str(tok), query_sparse.get(tok, 0.0))) * float(weight)
+                for tok, weight in emb.sparse_weights.items()
+            )
+            # Normalize sparse roughly (max expected value around 5.0)
+            sparse_norm = min(sparse_raw / 5.0, 1.0)
+            hybrid_score = (0.75 * float(dense_score)) + (0.25 * sparse_norm)
         else:
-            score = 0.0
+            hybrid_score = float(dense_score)
 
-        if score >= min_score and emb.budget_line_item:
-            line_item = emb.budget_line_item
+        if hybrid_score >= min_score and emb.budget_line_item:
+            hybrid_results.append((hybrid_score, emb))
 
-            structured_data = [{
-                "National Strategy": line_item.national_strategy,
-                "Master Plan": line_item.master_plan,
-                "Strategic Plan": line_item.strategic_plan,
-                "Project Plan": line_item.project_plan,
-                "Amount": line_item.budget_amount,
-                "Ministry": line_item.ministry,
-                "Year": line_item.fiscal_year
-            }]
+    # Sort by hybrid score descending and take top_k
+    hybrid_results.sort(key=lambda x: x[0], reverse=True)
+    top_results = hybrid_results[:top_k]
 
-            formatted_results.append({
-                "dense_score": round(score, 4),
-                "thai_text": line_item.enriched_context,
-                "sparse_weights_sample": dict(list((emb.sparse_weights or {}).items())[:5]),
-                "page_number": line_item.page_number,
-                "bounding_box": None, # Removed for structured lines, could add back if needed
-                "structured_data": structured_data
-            })
+    formatted_results = []
+    for hybrid_score, emb in top_results:
+        line_item = emb.budget_line_item
+
+        structured_data = [{
+            "Strategic Plan": line_item.strategic_plan,
+            "Project Plan": line_item.project_name,
+            "Amount": line_item.budget_amount,
+            "Ministry": line_item.ministry,
+            "Year": line_item.fiscal_year,
+            "PF4C Pillar": line_item.pf4c_pillar,
+            "Relevance Tier": line_item.relevance_tier
+        }]
+
+        formatted_results.append({
+            "dense_score": round(hybrid_score, 4), # Outputting the hybrid score as dense_score for UI compatibility
+            "thai_text": line_item.enriched_context,
+            "sparse_weights_sample": dict(list((emb.sparse_weights or {}).items())[:5]),
+            "page_number": line_item.page_number,
+            "bounding_box": None,
+            "structured_data": structured_data
+        })
 
     db.close()
     return formatted_results
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Verify budget extraction via Dense Vector search.")
-    parser.add_argument("query", type=str, help="The search query")
-    parser.add_argument("--top_k", type=int, default=5, help="Number of results to return")
-    parser.add_argument("--min_score", type=float, default=0.0, help="Minimum dense cosine similarity score")
-
-    args = parser.parse_args()
-
-    results = search_budget_items(args.query, top_k=args.top_k, min_score=args.min_score)
-
-    print("\n--- Search & Verification Results ---")
-
-    output_filename = "search_results.txt"
-    with open(output_filename, "w", encoding="utf-8") as f:
-        f.write(f"Search Query: '{args.query}'\n")
-        f.write("--- Search Results ---\n")
-
-        for res in results:
-            # Print to console
-            print(f"\nDense Score: {res['dense_score']}")
-            print(f"Text: {res['thai_text']}")
-            print(f"Page: {res['page_number']}")
-            print(f"BBox: {res['bounding_box']}")
-            print(f"Sparse Metadata: {res['sparse_weights_sample']}")
-
-            # Write to file
-            f.write(f"\nDense Score: {res['dense_score']}\n")
-            f.write(f"Text: {res['thai_text']}\n")
-            f.write(f"Page: {res['page_number']}\n")
-            f.write(f"BBox: {res['bounding_box']}\n")
-            f.write(f"Sparse Metadata: {res['sparse_weights_sample']}\n")
-
-    print(f"\n[!] Verification results saved to {output_filename}")
 
 def explain_match(query: str, matched_text: str) -> str:
     """Uses the configured Frontier Chat Model to explain why a search result matched the query."""
