@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import datetime
 import plotly.express as px
 import os
 import json
@@ -121,25 +122,49 @@ with tab0:
 
     if not st.session_state.processing:
         if "upload_meta" not in st.session_state:
-            with st.form("upload_form"):
-                uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+            current_christian_year = datetime.datetime.now().year
+            current_thai_year = current_christian_year + 543
 
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    budget_year = st.number_input("Budget Year (e.g. 2024 or 2567)", min_value=2000, max_value=3000, value=2567)
-                with col2:
-                    ministry = st.text_input("Ministry / Department", value="Ministry of Public Health")
-                with col3:
-                    doc_type = st.text_input("Document Type", value="Annual Budget Plan")
+            if "year_be" not in st.session_state:
+                st.session_state.year_be = 0
+            if "year_ce" not in st.session_state:
+                st.session_state.year_ce = 0
 
-                chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
+            def update_from_be():
+                if st.session_state.year_be > 0:
+                    st.session_state.year_ce = st.session_state.year_be - 543
+                else:
+                    st.session_state.year_ce = 0
 
-                submitted = st.form_submit_button("Review & Start Processing")
+            def update_from_ce():
+                if st.session_state.year_ce > 0:
+                    st.session_state.year_be = st.session_state.year_ce + 543
+                else:
+                    st.session_state.year_be = 0
+
+            uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=["pdf", "docx"])
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                sub1, sub2 = st.columns(2)
+                with sub1:
+                    st.number_input("Budget Year (BE)", min_value=0, max_value=3500, value=0, key="year_be", on_change=update_from_be, help="Leave 0 to Auto-Detect from PDF")
+                with sub2:
+                    st.number_input("Budget Year (CE)", min_value=0, max_value=2950, value=0, key="year_ce", on_change=update_from_ce, help="Leave 0 to Auto-Detect from PDF")
+            with col2:
+                ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
+            with col3:
+                doc_type = st.text_input("Document Type", value="Annual Budget Plan")
+
+            chunk_size = st.number_input("Pages per chunk (Save RAM)", min_value=1, max_value=200, value=50)
+
+            submitted = st.button("Review & Start Processing")
 
             if submitted:
                 if uploaded_file is not None:
+                    by = st.session_state.year_be
                     st.session_state.upload_meta = {
-                        "budget_year": budget_year,
+                        "budget_year": None if by == 0 else int(by),
                         "ministry": ministry,
                         "doc_type": doc_type,
                         "chunk_size": chunk_size
