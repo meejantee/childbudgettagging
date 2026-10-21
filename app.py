@@ -10,8 +10,18 @@ import tempfile
 from models import SessionLocal, BudgetLineItem, PendingReview, BudgetItem, RawDocument
 from search import search_budget_items
 from pipeline import process_file
+from db_setup import init_db
 
 st.set_page_config(page_title="Semantic Policy & Budget Analysis", layout="wide")
+
+@st.cache_resource
+def setup_database():
+    try:
+        init_db()
+    except Exception as e:
+        st.error(f"Failed to initialize database: {e}")
+
+setup_database()
 
 def get_budget_data():
     db = SessionLocal()
@@ -126,9 +136,9 @@ with tab0:
             current_thai_year = current_christian_year + 543
 
             if "year_be" not in st.session_state:
-                st.session_state.year_be = 0
+                st.session_state.year_be = current_thai_year
             if "year_ce" not in st.session_state:
-                st.session_state.year_ce = 0
+                st.session_state.year_ce = current_christian_year
 
             def update_from_be():
                 if st.session_state.year_be > 0:
@@ -148,9 +158,9 @@ with tab0:
             with col1:
                 sub1, sub2 = st.columns(2)
                 with sub1:
-                    st.number_input("Budget Year (BE)", min_value=0, max_value=3500, value=0, key="year_be", on_change=update_from_be, help="Leave 0 to Auto-Detect from PDF")
+                    st.number_input("Budget Year (BE)", min_value=0, max_value=3500, key="year_be", on_change=update_from_be, help="Leave 0 to Auto-Detect from PDF")
                 with sub2:
-                    st.number_input("Budget Year (CE)", min_value=0, max_value=2950, value=0, key="year_ce", on_change=update_from_ce, help="Leave 0 to Auto-Detect from PDF")
+                    st.number_input("Budget Year (CE)", min_value=0, max_value=2950, key="year_ce", on_change=update_from_ce, help="Leave 0 to Auto-Detect from PDF")
             with col2:
                 ministry = st.text_input("Ministry / Department", value="", placeholder="Ministry or Department")
             with col3:
