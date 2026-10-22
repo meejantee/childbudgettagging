@@ -52,12 +52,23 @@ class BudgetLineItem(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey("raw_documents.id"))
+    page_number = Column(Integer, nullable=True)
     fiscal_year = Column(Integer, index=True)
     ministry = Column(String, index=True)
-    strategic_plan = Column(String, index=True)
-    budget_amount = Column(Float, nullable=False) # Changed to Float to support infinitely large government currency values safely across all OS
+    strategic_plan = Column(String, index=True, nullable=True)
+    hierarchy_path = Column(JSONB, nullable=True)
+    hierarchy_breadcrumb = Column(Text, nullable=True)
+    project_name = Column(Text, nullable=True)
+    pf4c_pillar = Column(String, default='Non-Child')
+    relevance_tier = Column(String, default='Unrelated')
+    similarity_confidence = Column(Float, nullable=True)
+    is_summary_row = Column(Boolean, default=False)
+    is_verified = Column(Boolean, default=False)
+    budget_amount = Column(Float, nullable=False)
+    enriched_context = Column(Text, nullable=True)
 
     document = relationship("RawDocument", back_populates="structured_items")
+    embedding = relationship("SemanticEmbedding", back_populates="budget_line_item", uselist=False)
 
 class BudgetItem(Base):
     __tablename__ = "budget_items"
@@ -70,13 +81,12 @@ class BudgetItem(Base):
     numerical_data = Column(JSON, nullable=True) # Stores the extracted budget numbers linked to this text
 
     document = relationship("RawDocument", back_populates="items")
-    embedding = relationship("SemanticEmbedding", back_populates="budget_item", uselist=False)
 
 class SemanticEmbedding(Base):
     __tablename__ = "semantic_embeddings"
 
     id = Column(Integer, primary_key=True, index=True)
-    budget_item_id = Column(Integer, ForeignKey("budget_items.id"))
+    budget_line_item_id = Column(Integer, ForeignKey("budget_line_items.id"), nullable=True)
 
     # Dimensions:
     # BAAI/bge-m3 outputs 1024-dimensional vectors.
@@ -85,7 +95,7 @@ class SemanticEmbedding(Base):
     vector = Column(Vector())
     sparse_weights = Column(JSONB, nullable=True) # For hybrid lexical search
 
-    budget_item = relationship("BudgetItem", back_populates="embedding")
+    budget_line_item = relationship("BudgetLineItem", back_populates="embedding")
 
 def get_db():
     db = SessionLocal()
