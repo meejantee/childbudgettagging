@@ -242,11 +242,12 @@ with tab0:
 
         # Only start the thread if it hasn't been started yet
         if "pipeline_thread" not in st.session_state:
-            # We must use a predictable persistent temp file path based on the filename
-            # so the pipeline's resume logic can identify it properly.
-            # Using basename to prevent path traversal risks
+            # We must use a predictable persistent local file path inside ./uploads/
+            # so OS temp cleaner won't delete it during thread execution and resume works cleanly.
+            uploads_dir = os.path.join(os.getcwd(), "uploads")
+            os.makedirs(uploads_dir, exist_ok=True)
             safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
-            tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
+            tmp_path = os.path.join(uploads_dir, safe_filename)
 
             with open(tmp_path, "wb") as f:
                 f.write(st.session_state.uploaded_file.getvalue())
