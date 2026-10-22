@@ -242,12 +242,9 @@ with tab0:
 
         # Only start the thread if it hasn't been started yet
         if "pipeline_thread" not in st.session_state:
-            # We must use a predictable persistent local file path inside ./uploads/
-            # so OS temp cleaner won't delete it during thread execution and resume works cleanly.
-            uploads_dir = os.path.join(os.getcwd(), "uploads")
-            os.makedirs(uploads_dir, exist_ok=True)
+            # We use a predictable temp file path in tempfile.gettempdir()
             safe_filename = os.path.basename(st.session_state.uploaded_file.name).replace(" ", "_")
-            tmp_path = os.path.join(uploads_dir, safe_filename)
+            tmp_path = os.path.join(tempfile.gettempdir(), safe_filename)
 
             with open(tmp_path, "wb") as f:
                 f.write(st.session_state.uploaded_file.getvalue())
@@ -281,28 +278,31 @@ with tab0:
 
             from streamlit_autorefresh import st_autorefresh
             st_autorefresh(interval=1000, key="timer_refresh")
-
-        # Clean up UI post-processing (thread has finished)
-        timer_placeholder.empty()
-        stop_button_placeholder.empty()
-
-        if pipeline_thread.success:
-            if st.session_state.get("stop_requested"):
-                st.warning("⚠️ Processing stopped early. You can upload the same file again later to resume progress.")
-            else:
-                end_time = time.time()
-                elapsed = int(end_time - st.session_state.start_time)
-                mins, secs = divmod(elapsed, 60)
-                hours, mins = divmod(mins, 60)
-                time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
-
-                st.success(f"✅ Pipeline completed successfully in {time_str}!")
-                st.info("You can now browse the results in the other tabs.")
         else:
-            st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
+            # Clean up UI post-processing (only execute after thread has finished)
+            timer_placeholder.empty()
+            stop_button_placeholder.empty()
 
-        if os.path.exists(st.session_state.tmp_path):
-            os.remove(st.session_state.tmp_path)
+            if pipeline_thread.success:
+                if st.session_state.get("stop_requested"):
+                    st.warning("⚠️ Processing stopped early. You can upload the same file again later to resume progress.")
+                else:
+                    end_time = time.time()
+                    elapsed = int(end_time - st.session_state.start_time)
+                    mins, secs = divmod(elapsed, 60)
+                    hours, mins = divmod(mins, 60)
+                    time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+
+                    st.success(f"✅ Pipeline completed successfully in {time_str}!")
+                    st.info("You can now browse the results in the other tabs.")
+            else:
+                st.error(f"Pipeline failed: {str(pipeline_thread.exception)}")
+
+            if os.path.exists(st.session_state.tmp_path):
+                try:
+                    os.remove(st.session_state.tmp_path)
+                except Exception as cleanup_err:
+                    print(f"Warning: could not remove tmp file: {cleanup_err}")
 
         # Reset State
         if st.button("Process Another Document"):
