@@ -47,6 +47,16 @@ class PendingReview(Base):
 
     document = relationship("RawDocument", back_populates="pending_items")
 
+class PF4CCategory(Base):
+    __tablename__ = "pf4c_categories"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, index=True, nullable=False)
+    relevance_tier = Column(String, nullable=False, default="Direct") # 'Direct' or 'Indirect'
+    default_weight = Column(Float, nullable=False, default=1.0) # 0.0 to 1.0 (e.g. 1.0 = 100%, 0.3 = 30%)
+    keywords = Column(Text, nullable=False, default="")
+    is_active = Column(Boolean, default=True)
+
 class BudgetLineItem(Base):
     __tablename__ = "budget_line_items"
 
@@ -60,10 +70,15 @@ class BudgetLineItem(Base):
     hierarchy_breadcrumb = Column(Text, nullable=True)
     project_name = Column(Text, nullable=True)
     pf4c_pillar = Column(String, default='Non-Child')
+    secondary_pillar = Column(String, nullable=True)
     relevance_tier = Column(String, default='Unrelated')
+    child_weight = Column(Float, default=0.0)
     similarity_confidence = Column(Float, nullable=True)
+    granularity_level = Column(String, default='plan_or_project')
     is_summary_row = Column(Boolean, default=False)
     is_verified = Column(Boolean, default=False)
+    raw_amount = Column(Float, nullable=True)
+    original_unit = Column(String, default='ล้านบาท')
     budget_amount = Column(Float, nullable=False)
     enriched_context = Column(Text, nullable=True)
 

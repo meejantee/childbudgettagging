@@ -1,6 +1,11 @@
 import os
+import sys
 import psycopg2
 from dotenv import load_dotenv
+from db_setup import init_db
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 load_dotenv()
 
@@ -29,10 +34,15 @@ def run_migration():
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS hierarchy_breadcrumb TEXT;",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS project_name TEXT;",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS pf4c_pillar VARCHAR DEFAULT 'Non-Child';",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS secondary_pillar VARCHAR;",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS relevance_tier VARCHAR DEFAULT 'Unrelated';",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS child_weight DOUBLE PRECISION DEFAULT 0.0;",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS similarity_confidence DOUBLE PRECISION;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS granularity_level VARCHAR DEFAULT 'plan_or_project';",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS is_summary_row BOOLEAN DEFAULT FALSE;",
             "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS is_verified BOOLEAN DEFAULT FALSE;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS raw_amount DOUBLE PRECISION;",
+            "ALTER TABLE budget_line_items ADD COLUMN IF NOT EXISTS original_unit VARCHAR DEFAULT 'ล้านบาท';",
             "ALTER TABLE raw_documents ADD COLUMN IF NOT EXISTS raw_tables JSON;"
         ]
 
@@ -40,9 +50,10 @@ def run_migration():
             print(f"Executing: {query}")
             cur.execute(query)
 
-        print("Migration completed successfully.")
         cur.close()
         conn.close()
+        init_db()
+        print("Migration completed successfully.")
 
     except Exception as e:
         print(f"Migration failed: {e}")
