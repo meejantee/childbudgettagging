@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: 6px;
+      color: #1e293b;
+      font-size: 14px;
+      background: transparent;
+    }
+    .min-card {
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.03);
+      overflow: hidden;
+    }
+    .min-header {
+      background: #f8fafc;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-bottom: 1px solid #e2e8f0;
+      cursor: pointer;
+      user-select: none;
+    }
+    .min-header:hover {
+      background: #f1f5f9;
+    }
+    .min-title {
+      font-weight: 600;
+      color: #0284c7;
+      font-size: 14px;
+    }
+    .min-ceiling {
+      color: #0f172a;
+      font-weight: bold;
+    }
+    .min-pages {
+      color: #64748b;
+      font-size: 12px;
+      font-weight: normal;
+    }
+    .sub-list {
+      padding: 6px 14px 10px 32px;
+    }
+    .sub-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px dashed #f1f5f9;
+    }
+    .sub-item:last-child {
+      border-bottom: none;
+    }
+    .custom-cb {
+      width: 16px;
+      height: 16px;
+      cursor: pointer;
+      margin-top: 2px;
+      accent-color: #0284c7;
+    }
+    .item-label {
+      cursor: pointer;
+      line-height: 1.35;
+      flex: 1;
+    }
+    .tag-overview {
+      background: #f0fdf4;
+      color: #166534;
+      border: 1px solid #bbf7d0;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .tag-dept {
+      font-family: monospace;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: #334155;
+    }
+    .badge-skip {
+      color: #16a34a;
+      font-size: 12px;
+    }
+    .badge-unscanned {
+      color: #0284c7;
+      font-size: 12px;
+    }
+    .badge-partial {
+      color: #d97706;
+      font-size: 12px;
+      font-weight: 500;
+    }
+  </style>
+</head>
+<body>
+  <div id="tree-container"></div>
+
+  <script>
+    // Streamlit Component contract
+    function sendMessageToStreamlit(data) {
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setComponentValue",
+        value: data
+      }, "*");
+    }
+
+    function sendHeight() {
+      const height = document.documentElement.scrollHeight || document.body.scrollHeight;
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:setFrameHeight",
+        height: height + 20
+      }, "*");
+    }
+
+    let treeData = [];
+    let state = {}; // target_id: boolean
+
+    function renderTree() {
+      const container = document.getElementById("tree-container");
+      container.innerHTML = "";
+
+      treeData.forEach((min, mIdx) => {
+        const card = document.createElement("div");
+        card.className = "min-card";
+
+        // Header (Ministry)
+        const header = document.createElement("div");
+        header.className = "min-header";
+
+        const minCb = document.createElement("input");
+        minCb.type = "checkbox";
+        minCb.className = "custom-cb";
+        minCb.id = `min-${mIdx}`;
+
+        const subKeys = [];
+        if (min.overview) subKeys.push(min.overview.id);
+        min.departments.forEach(d => subKeys.push(d.id));
+
+        // Check if all, some, or none are selected
+        const checkedCount = subKeys.filter(k => state[k]).length;
+        if (checkedCount === subKeys.length && subKeys.length > 0) {
+          minCb.checked = true;
+          minCb.indeterminate = false;
+        } else if (checkedCount > 0) {
+          minCb.checked = false;
+          minCb.indeterminate = true; // Beautiful native indeterminate checkbox!
+        } else {
+          minCb.checked = false;
+          minCb.indeterminate = false;
+        }
+
+        minCb.addEventListener("change", (e) => {
+          const val = e.target.checked;
+          subKeys.forEach(k => {
+            state[k] = val;
+            const el = document.getElementById(`cb-${k}`);
+            if (el) el.checked = val;
+          });
+          minCb.indeterminate = false;
+          notifyStreamlit();
+        });
+
+        const titleDiv = document.createElement("div");
+        titleDiv.className = "item-label";
+        titleDiv.innerHTML = `
+          <span class="min-title">🏛️ ${min.name}</span>
+          — Official Ceiling: <span class="min-ceiling">฿${Number(min.ceiling_m).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}M</span>
+          <span class="min-pages">(Book p.${min.book_start}–${min.book_end} → PDF p.${min.pdf_start}–${min.pdf_end})</span>
+        `;
+        titleDiv.addEventListener("click", () => {
+          minCb.click();
+        });
+
+        header.appendChild(minCb);
+        header.appendChild(titleDiv);
+        card.appendChild(header);
+
+        // Sublist
+        const subList = document.createElement("div");
+        subList.className = "sub-list";
+
+        // 1. Overview row
+        if (min.overview) {
+          const ov = min.overview;
+          const ovRow = document.createElement("div");
+          ovRow.className = "sub-item";
+
+          const ovCb = document.createElement("input");
+          ovCb.type = "checkbox";
+          ovCb.className = "custom-cb";
+          ovCb.id = `cb-${ov.id}`;
+          ovCb.checked = !!state[ov.id];
+
+          ovCb.addEventListener("change", (e) => {
+            state[ov.id] = e.target.checked;
+            updateMinCheckbox(minCb, subKeys);
+            notifyStreamlit();
+          });
+
+          const ovLabel = document.createElement("div");
+          ovLabel.className = "item-label";
+          ovLabel.innerHTML = `
+            <span class="tag-overview">📊 ภาพรวมระดับกระทรวง</span>
+            <span style="color: #475569;">[Ministry Topline Overview Only — PDF p.${ov.pdf_start}–${ov.pdf_end}]</span>
+            — <strong>฿${Number(min.ceiling_m).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}M</strong> summary tables
+          `;
+          ovLabel.addEventListener("click", () => ovCb.click());
+
+          ovRow.appendChild(ovCb);
+          ovRow.appendChild(ovLabel);
+          subList.appendChild(ovRow);
+        }
+
+        // 2. Departments
+        min.departments.forEach((dept) => {
+          const dRow = document.createElement("div");
+          dRow.className = "sub-item";
+
+          const dCb = document.createElement("input");
+          dCb.type = "checkbox";
+          dCb.className = "custom-cb";
+          dCb.id = `cb-${dept.id}`;
+          dCb.checked = !!state[dept.id];
+
+          dCb.addEventListener("change", (e) => {
+            state[dept.id] = e.target.checked;
+            updateMinCheckbox(minCb, subKeys);
+            notifyStreamlit();
+          });
+
+          let badgeHtml = '';
+          if (dept.status === "unfinished") {
+            badgeHtml = `<span class="badge-partial">— ⚠️ <strong>Partially Scanned</strong> (p.${dept.db_min_page}–${dept.db_max_page}/${dept.pdf_end} | ${dept.db_rows} items) 👉 <em>Will resume from PDF p.${dept.resume_page}</em></span>`;
+          } else if (dept.already_in_db) {
+            badgeHtml = `<span class="badge-skip">— ✅ <em>Already in DB (${dept.db_rows} items | ฿${Number(dept.db_budget_m || 0).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}M) — Auto-skip</em></span>`;
+          } else {
+            badgeHtml = `<span class="badge-unscanned">— 🆕 <em>Not yet scanned</em></span>`;
+          }
+
+          const dLabel = document.createElement("div");
+          dLabel.className = "item-label";
+          dLabel.innerHTML = `
+            <span class="tag-dept">(${dept.dept_no}) ${dept.clean_name}</span>
+            — Ceiling: <strong>฿${Number(dept.ceiling_m).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}M</strong>
+            <span class="min-pages">(Book p.${dept.book_start}–${dept.book_end} | Budget Tables PDF p.${dept.sec6_pdf}–${dept.pdf_end})</span>
+            ${badgeHtml}
+          `;
+          dLabel.addEventListener("click", () => dCb.click());
+
+          dRow.appendChild(dCb);
+          dRow.appendChild(dLabel);
+          subList.appendChild(dRow);
+        });
+
+        card.appendChild(subList);
+        container.appendChild(card);
+      });
+
+      sendHeight();
+    }
+
+    function updateMinCheckbox(minCb, subKeys) {
+      const checkedCount = subKeys.filter(k => state[k]).length;
+      if (checkedCount === subKeys.length && subKeys.length > 0) {
+        minCb.checked = true;
+        minCb.indeterminate = false;
+      } else if (checkedCount > 0) {
+        minCb.checked = false;
+        minCb.indeterminate = true;
+      } else {
+        minCb.checked = false;
+        minCb.indeterminate = false;
+      }
+    }
+
+    function notifyStreamlit() {
+      // Collect all selected IDs
+      const selectedIds = Object.keys(state).filter(k => state[k]);
+      sendMessageToStreamlit(selectedIds);
+    }
+
+    // Listen for data from Streamlit Python
+    window.addEventListener("message", (event) => {
+      if (event.data && event.data.type === "streamlit:render") {
+        const payload = event.data.args;
+        if (payload && payload.tree) {
+          treeData = payload.tree;
+          // Set initial state from default_selected or preserve current
+          if (payload.default_selected) {
+            payload.default_selected.forEach(id => {
+              if (state[id] === undefined) {
+                state[id] = true;
+              }
+            });
+          }
+          renderTree();
+        }
+      }
+    });
+
+    // Notify ready
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:componentReady",
+      apiVersion: 1
+    }, "*");
+  </script>
+</body>
+</html>

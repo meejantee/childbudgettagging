@@ -142,9 +142,27 @@ def is_numeric_budget_str(val: str) -> bool:
     return bool(re.match(r'^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$', cleaned))
 
 def is_non_budget_kpi_row(row_dict: dict) -> bool:
-    """Returns True if the table/row is a non-budget KPI table, Section 5 MTEF/Funding Source table, or Section 7 Multi-Year Commitment table."""
+    """Returns True if the table/row is a non-budget KPI table, Section 5 MTEF/Funding Source table, Section 7 Multi-Year Commitment table, or Markdown separator line."""
     cols_joined = " ".join(str(k) for k in row_dict.keys()).replace(" ", "")
-    # Exclude Section 3 (KPIs), Section 5 (เป้าหมายการให้บริการ / ประมาณการรายจ่ายล่วงหน้า), and Section 7 (ผูกพันข้ามปี / multi-year columns like "ปี2572-จบ")
+    val_joined = " ".join(str(v) for v in row_dict.values())
+    val_compact = val_joined.replace(" ", "")
+    # Skip Markdown table separator rows (e.g. "--- | --- | ---")
+    non_empty_vals = [str(v).strip() for v in row_dict.values() if str(v).strip() and str(v).strip() not in ("None", "nan")]
+    if non_empty_vals and all(re.match(r'^[\s\-:|]+$', v) for v in non_empty_vals):
+        return True
+    # Exclude Ministry-level macro totals (งบประมาณรายจ่าย / เงินนอกงบประมาณ) and grand total rows (รวม / รวมทั้งสิ้น)
+    text_vals = [
+        re.sub(r'\*', '', v).strip()
+        for v in non_empty_vals
+        if not is_numeric_budget_str(v) and v not in ("บาท", "ล้านบาท", "-")
+    ]
+    if text_vals and all(
+        re.match(r'^(?:งบประมาณรายจ่าย|เงินนอกงบประมาณ|รวม|รวมทั้งสิ้น|รวมทั้งหมด|รวมงบประมาณ|รวมแผนงาน|รวมผลผลิต|รวมรายการ|รวมเงิน)$', tv.replace(" ", ""))
+        or re.match(r'^กระทรวง[^\s]+$', tv.strip())
+        for tv in text_vals
+    ):
+        return True
+    # Exclude Section 3 (KPIs), Section 4.2 duplicate milestone rollup (หมุดหมาย - หน่วยรับงบประมาณ), Section 5 (เป้าหมายการให้บริการ / ประมาณการรายจ่ายล่วงหน้า), and Section 7 (ผูกพันข้ามปี)
     if (
         "เป้าหมายการให้บริการ" in cols_joined
         or "เปาหมายการให้บริการ" in cols_joined
@@ -152,6 +170,9 @@ def is_non_budget_kpi_row(row_dict: dict) -> bool:
         or "ผูกพันข้ามปี" in cols_joined
         or "-จบ" in cols_joined
         or "เงินนอก.งบประมาณ" in cols_joined
+        or "เงินนอกงบประมาณ" in cols_joined
+        or "เงินนอกงบประมาณ" in val_compact
+        or "หมุดหมาย-หน่วยรับงบประมาณ" in cols_joined
     ):
         return True
     if ("ตัวชี้วัด" in cols_joined or "ค่าเป้าหมาย" in cols_joined or "ค่าเปาหมาย" in cols_joined or "ผลสัมฤทธิ์" in cols_joined) and "งบประมาณ" not in cols_joined:
@@ -162,16 +183,37 @@ def is_non_budget_kpi_row(row_dict: dict) -> bool:
             unit_str = str(val).replace(" ", "").strip()
             if unit_str and "บาท" not in unit_str:
                 return True
-    val_joined = " ".join(str(v) for v in row_dict.values())
     if re.search(r'ตัวชี้วัด\s*:', val_joined):
         return True
     return False
 
 def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) -> tuple[pd.DataFrame, dict]:
-    df.columns = [clean_thai_pdf_text(str(c)).strip() if isinstance(c, str) else c for c in df.columns]
+    # 1. Clean and strictly deduplicate column names so df[col] is always a 1D Series (never a 2D DataFrame)
+    raw_cols = [clean_thai_pdf_text(str(c)).strip() if isinstance(c, str) else str(c) for c in df.columns]
+    dedup_cols = []
+    seen_cols = {}
+    for idx, c in enumerate(raw_cols):
+        base_c = c if c and not c.startswith("Unnamed") else f"Col_{idx+1}"
+        if base_c in seen_cols:
+            seen_cols[base_c] += 1
+            dedup_cols.append(f"{base_c}_{seen_cols[base_c]}")
+        else:
+            seen_cols[base_c] = 1
+            dedup_cols.append(base_c)
+    df.columns = dedup_cols
+
+    # Drop Markdown separator rows (e.g., |---|---|) if any slipped in
+    if not df.empty:
+        is_sep_row = df.apply(
+            lambda r: all(bool(re.match(r'^[\s\-:|]*$', str(v).strip())) for v in r.values),
+            axis=1
+        )
+        df = df[~is_sep_row].reset_index(drop=True)
+
     for col in df.columns:
-        if df[col].dtype == object:
-            df[col] = df[col].astype(str).str.replace(r'<br/?>|<br>', '\n', regex=True)
+        series = df[col]
+        if hasattr(series, "dtype") and series.dtype == object:
+            df[col] = series.astype(str).str.replace(r'<br/?>|<br>', '\n', regex=True)
             df[col] = df[col].apply(lambda x: clean_thai_pdf_text(x) if isinstance(x, str) else x)
 
     # Identify numeric columns vs text columns before splitting
@@ -190,12 +232,16 @@ def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) ->
         if not isinstance(val, str):
             return val
         val_strip = val.strip()
-        if not val_strip:
-            return val_strip
+        if not val_strip or re.match(r'^[\s\-:|]+$', val_strip):
+            return ""
         if '\n' in val_strip:
-            lines = [line.strip() for line in val_strip.split('\n') if line.strip()]
+            lines = [line.strip() for line in val_strip.split('\n') if line.strip() and not re.match(r'^[\s\-:|]+$', line.strip())]
             if len(lines) > 1:
                 return lines
+            elif len(lines) == 1:
+                val_strip = lines[0]
+            else:
+                return ""
         # Space-separated numbers (including commas, e.g. "1,322.9210 52.3592")
         num_spaced_pattern = r'^(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?\s+)+-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$'
         if re.match(num_spaced_pattern, val_strip):
@@ -214,13 +260,47 @@ def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) ->
     for col in df.columns:
         df[col] = df[col].apply(smart_split_cell)
 
-    # Reconcile multi-line wrapped bullets and merged boundary rows across adjacent rows
-    plan_cols = [c for c in df.columns if "แผนงาน" in str(c) and not num_col_flags.get(c, False)]
+    # Reconcile multi-line wrapped bullets, shifted plan cells, and merged boundary rows across adjacent rows
+    text_cols_all = [c for c in df.columns if not num_col_flags.get(c, False)]
+    plan_cols = [c for c in text_cols_all if "แผนงาน" in str(c) and "แผนแม่บท" not in str(c)]
+    if not plan_cols and text_cols_all:
+        plan_cols = [text_cols_all[-1]]
     budget_cols = [c for c in df.columns if num_col_flags.get(c, False)]
     if plan_cols and len(budget_cols) == 1:
         p_col = plan_cols[-1]
         b_col = budget_cols[0]
+        parent_text_cols = [c for c in text_cols_all if c != p_col]
         rows = df.to_dict(orient="records")
+
+        # Pass 1: If LlamaParse shifted a "- แผนงาน..." cell into a parent column (leaving p_col empty), move it to p_col
+        for i in range(len(rows)):
+            p_curr = rows[i][p_col]
+            p_empty = (not p_curr) or (isinstance(p_curr, str) and not p_curr.strip())
+            for pc in reversed(parent_text_cols):
+                pc_val = rows[i][pc]
+                if isinstance(pc_val, str) and pc_val.strip().startswith("- แผนงาน"):
+                    if p_empty:
+                        rows[i][p_col] = pc_val.strip()
+                        p_empty = False
+                    rows[i][pc] = ""
+
+        # Pass 2: Extract trailing budget numbers stuck at the end of a plan name (e.g. "- แผนงาน... 1,477.0135")
+        for i in range(len(rows)):
+            p_val = rows[i][p_col]
+            if isinstance(p_val, str):
+                m_trail = re.match(r'^(.*?\S)\s+(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)$', p_val.strip())
+                if m_trail:
+                    clean_p, trail_num = m_trail.group(1).strip(), m_trail.group(2).strip()
+                    rows[i][p_col] = clean_p
+                    curr_b = str(rows[i][b_col]).strip() if rows[i][b_col] else ""
+                    if not curr_b or curr_b in ("nan", "None"):
+                        rows[i][b_col] = trail_num
+                    elif i + 1 < len(rows):
+                        next_b = str(rows[i + 1][b_col]).strip() if rows[i + 1][b_col] else ""
+                        if not next_b or next_b in ("nan", "None"):
+                            rows[i + 1][b_col] = trail_num
+
+        # Pass 3: Reconcile multi-item list splits and continuation lines
         for i in range(len(rows)):
             p_val = rows[i][p_col]
             b_val = rows[i][b_col]
@@ -229,7 +309,6 @@ def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) ->
 
             # Case 0: Two boundary rows merged into one (2 plans + 2 budget numbers)
             if len(p_list) == 2 and len(b_list) == 2:
-                # Check if strategy allocation column split into 2 different strategies
                 strat_alloc_cols = [c for c in df.columns if "ยุทธศาสตร์การจัดสรร" in str(c)]
                 nat_strat_cols = [c for c in df.columns if "ยุทธศาสตร์ชาติ" in str(c) and "แผนแม่บท" not in str(c)]
                 master_plan_cols = [c for c in df.columns if "แผนแม่บท" in str(c)]
@@ -239,7 +318,6 @@ def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) ->
                     ns_col = nat_strat_cols[0]
                     ns_val = rows[i][ns_col]
                     if isinstance(sa_val, list) and len(sa_val) == 2 and sa_val[0] != sa_val[1] and not isinstance(ns_val, list):
-                        # First item belongs to previous National Strategy (blank -> ffill), second item starts the new National Strategy
                         prev_ns = rows[i - 1][ns_col] if i > 0 else ""
                         if isinstance(prev_ns, list):
                             prev_ns = prev_ns[-1]
@@ -305,30 +383,33 @@ def condition_budget_dataframe(df: pd.DataFrame, last_hierarchy_values: dict) ->
                 padded_row.append([val] * max_len)
         return pd.Series(padded_row, index=row.index)
 
-    df = df.apply(pad_row_lists, axis=1)
-    df = df.explode(list(df.columns)).reset_index(drop=True)
+    if not df.empty:
+        df = df.apply(pad_row_lists, axis=1)
+        df = df.explode(list(df.columns)).reset_index(drop=True)
     df = df.replace({np.nan: "", "None": ""})
 
     text_cols = [col for col in df.columns if not num_col_flags.get(col, False)]
+    # Only forward-fill parent hierarchy columns (NEVER forward-fill the leaf project/plan column!)
+    ffill_cols = text_cols[:-1] if len(text_cols) > 1 else []
 
     if last_hierarchy_values.get("num_cols") == len(df.columns) and not df.empty:
         for i, col in enumerate(df.columns):
-            if col in text_cols and (df.at[0, col] == "" or pd.isna(df.at[0, col])):
+            if col in ffill_cols and (df.at[0, col] == "" or pd.isna(df.at[0, col])):
                 df.at[0, col] = last_hierarchy_values["cols"].get(i, "")
 
-    for col in text_cols:
+    for col in ffill_cols:
         df[col] = df[col].replace("", np.nan).ffill().fillna("")
 
     last_hierarchy_values["num_cols"] = len(df.columns)
     last_hierarchy_values["cols"] = {}
     for i, col in enumerate(df.columns):
-        if col in text_cols and not df.empty:
+        if col in ffill_cols and not df.empty:
             last_hierarchy_values["cols"][i] = df[col].iloc[-1]
 
     return df, last_hierarchy_values
 
 def should_process_pdf_page(page_text: str) -> bool:
-    """Fast pypdf pre-check to skip non-budget, TOC, KPI, Section 5, and Section 7 pages before heavy OCR/table parsing."""
+    """Fast pypdf pre-check to skip non-budget, TOC, KPI, Section 2 summary, Section 4.2 duplicate rollup, Section 5, MTEF 7.x.1.1-7.x.1.6, and Section 8 off-budget pages."""
     if not page_text or not page_text.strip():
         return False
     compact = thai_normalize(page_text).replace(" ", "").replace("\n", "")
@@ -338,19 +419,166 @@ def should_process_pdf_page(page_text: str) -> bool:
     # Skip Table of Contents
     if "สารบัญ" in compact and "หน้า" in compact:
         return False
-    # Skip Section 5 (เป้าหมายการให้บริการกระทรวง... จำแนกตามแหล่งเงิน / ประมาณการรายจ่ายล่วงหน้า)
-    if "เป้าหมายการให้บริการกระทรวง" in compact or "เปาหมายการให้บริการกระทรวง" in compact or "ประมาณการรายจ่ายล่วงหน้า" in compact:
+    # Skip Section 2 Ministry-wide 2-line comparison page (เปรียบเทียบงบประมาณรายจ่าย when no แผนงาน/ผลผลิต/โครงการ table is present)
+    if "เปรียบเทียบงบประมาณรายจ่าย" in compact and not any(k in compact for k in ("ยุทธศาสตร์การจัดสรร", "ผลผลิต", "โครงการ")):
         return False
-    # Skip Section 7 (รายการผูกพันข้ามปีงบประมาณ)
+    # Skip Section 4.2 duplicate Milestone rollup (การจำแนกงบประมาณตามแผนแม่บทภายใต้ยุทธศาสตร์ชาติ / หมุดหมาย - หน่วยรับงบประมาณ - แผนงาน)
+    if "การจำแนกงบประมาณตามแผนแม่บทภายใต้ยุทธศาสตร์ชาติ" in compact or "หมุดหมาย-หน่วยรับงบประมาณ" in compact or ("หมุดหมายที่" in compact and "หน่วยรับงบประมาณ" in compact):
+        return False
+    # Skip Section 5 (เป้าหมายการให้บริการกระทรวง/หน่วยงาน... จำแนกตามแหล่งเงิน / ประมาณการรายจ่ายล่วงหน้า)
+    if (
+        "เป้าหมายการให้บริการกระทรวง" in compact
+        or "เปาหมายการให้บริการกระทรวง" in compact
+        or "เป้าหมายการให้บริการหน่วยงาน" in compact
+        or "เปาหมายการให้บริการหน่วยงาน" in compact
+        or "ประมาณการรายจ่ายล่วงหน้า" in compact
+    ):
+        return False
+    # Skip Section 7 MTEF / project metadata pages (7.x.1.1 - 7.x.1.6: วงเงินทั้งสิ้นของโครงการ / จำแนกตามกิจกรรม-งบรายจ่าย / กรอบงบประมาณรายจ่ายล่วงหน้าระยะปานกลาง) unless the page ALSO has รายละเอียดงบประมาณจำแนกตามงบรายจ่าย
+    if (
+        "กรอบงบประมาณรายจ่ายล่วงหน้าระยะปานกลาง" in compact
+        or "วงเงินทั้งสิ้นของโครงการ" in compact
+        or "งบประมาณรายจ่ายจำแนกตามกิจกรรม-งบรายจ่าย" in compact
+        or "งบประมาณและประมาณการรายจ่ายเงินงบประมาณและเงินนอกงบประมาณ" in compact
+    ) and "รายละเอียดงบประมาณจำแนกตามงบรายจ่าย" not in compact:
+        return False
+    # Skip Section 8 off-budget status report pages (รายงานสถานะและแผนการใช้จ่ายเงินนอกงบประมาณ / เงินนอกงบประมาณสะสมคงเหลือยกมา)
+    if "รายงานสถานะและแผนการใช้จ่ายเงินนอกงบประมาณ" in compact or "เงินนอกงบประมาณสะสมคงเหลือยกมา" in compact:
+        return False
+    # Skip Multi-Year Commitment pages (รายการผูกพันข้ามปีงบประมาณ)
     if "รายการผูกพันข้ามปี" in compact or "ผูกพันข้ามปีงบประมาณ" in compact:
         return False
     # Skip Section 3 pure KPI pages (ผลสัมฤทธิ์หรือประโยชน์ที่คาดว่าจะได้รับ without ล้านบาท)
     if "ผลสัมฤทธิ์หรือประโยชน์ที่คาดว่าจะได้รับ" in compact and "ล้านบาท" not in compact:
         return False
+    # Skip Section 6.1 duplicate National Strategy summary (6.1 จำแนกตามยุทธศาสตร์ชาติ แผนแม่บท และงบรายจ่าย when 6.2 จำแนกตามแผนงาน is not on the same page)
+    if "จำแนกตามยุทธศาสตร์ชาติแผนแม่บทและงบรายจ่าย" in compact and "จำแนกตามแผนงาน" not in compact:
+        return False
     # Skip standalone economic expense summary pages (จำแนกตามงบรายจ่าย without แผนงาน/ผลผลิต/โครงการ)
-    if "จำแนกตามงบรายจ่าย" in compact and not any(k in compact for k in ("แผนงาน", "ผลผลิต", "โครงการ")):
+    if "จำแนกตามงบรายจ่าย" in compact and "รายละเอียดงบประมาณจำแนกตามงบรายจ่าย" not in compact and not any(k in compact for k in ("แผนงาน", "ผลผลิต", "โครงการ")):
         return False
     return True
+
+
+from toc_scanner import scan_pdf_toc_structure
+
+
+def reconcile_department_items_with_ceiling(
+    db,
+    doc_id: int,
+    fiscal_year: int,
+    ministry_name: str,
+    dept_tag: str,
+    official_ceiling_m: float,
+    page_start: int,
+    page_end: int,
+):
+    """
+    Deduplicates parent rollup rows within a scanned Department and enforces the Official Budget Ceiling
+    (official_ceiling_m in Million Baht) so extracted items never double-count or exceed the department total.
+    """
+    from decimal import Decimal
+
+    items = (
+        db.query(BudgetLineItem)
+        .filter(
+            BudgetLineItem.fiscal_year == fiscal_year,
+            BudgetLineItem.ministry == ministry_name,
+            BudgetLineItem.page_number >= page_start,
+            BudgetLineItem.page_number <= page_end,
+        )
+        .order_by(BudgetLineItem.page_number.asc(), BudgetLineItem.id.asc())
+        .all()
+    )
+    if not items:
+        return
+
+    def _delete_bli(bli_obj):
+        db.query(SemanticEmbedding).filter(SemanticEmbedding.budget_line_item_id == bli_obj.id).delete()
+        db.delete(bli_obj)
+
+    # 1. Remove pure outline headers (Plan headers, Budget category headers 1..5, sub-headers 1.1..4.2)
+    outline_header_re = re.compile(
+        r'^(?:'
+        r'(?:\d+\.\s*)?แผนงาน|'
+        r'[1-5]\.\s*งบ(?:บุคลากร|ดำเนินงาน|ด\s*าเนินงาน|ลงทุน|เงินอุดหนุน|รายจ่ายอื่น)|'
+        r'[1-5]\.[1-9]\s*(?:เงินเดือน|ค่าจ้าง|ค่าตอบแทน|ค่าวัสดุ|ค่าสาธารณูปโภค|ค่าครุภัณฑ์|ค่าที่ดิน|เงินอุดหนุนทั่วไป|เงินอุดหนุนเฉพาะกิจ)|'
+        r'[12]\)\s*เงินอุดหนุน(?:ทั่วไป|เฉพาะกิจ)$|'
+        r'รวมทั้งสิ้น|งบประมาณรายจ่าย|ประเด็นยุทธศาสตร์|หมุดหมายที่'
+        r')'
+    )
+
+    surviving = []
+    for it in items:
+        p_clean = re.sub(r'\s+', ' ', (it.project_name or "").lstrip("- ").strip())
+        if outline_header_re.search(p_clean):
+            _delete_bli(it)
+        else:
+            surviving.append(it)
+
+    # 2. If numbered parent item '16) ...' is followed by sub-items '16.1) ...', remove the parent '16)'
+    sub_prefixes = set()
+    for it in surviving:
+        p_clean = (it.project_name or "").lstrip("- ").strip()
+        m_sub = re.match(r'^(\d+)\.\d+\)', p_clean)
+        if m_sub:
+            sub_prefixes.add(m_sub.group(1))
+
+    after_sub_dedup = []
+    for it in surviving:
+        p_clean = (it.project_name or "").lstrip("- ").strip()
+        m_par = re.match(r'^(\d+)\)\s', p_clean)
+        if m_par and m_par.group(1) in sub_prefixes:
+            _delete_bli(it)
+        else:
+            after_sub_dedup.append(it)
+
+    # 3. Deduplicate identical (project_name_normalized, budget_amount) across Section 6.2 and Section 7
+    seen_keys = set()
+    unique_items = []
+    for it in after_sub_dedup:
+        norm_name = re.sub(r'\s+', '', (it.project_name or "").strip())
+        amt_key = round(float(it.budget_amount or 0), 2)
+        key = (norm_name, amt_key)
+        if key in seen_keys:
+            _delete_bli(it)
+        else:
+            seen_keys.add(key)
+            unique_items.append(it)
+
+    # 4. Enforce Official Ceiling Guardrail (official_ceiling_m in Million Baht)
+    if official_ceiling_m and official_ceiling_m > 0:
+        ceiling_baht = float(official_ceiling_m) * 1_000_000.0
+        total_baht = sum(float(it.budget_amount or 0) for it in unique_items)
+        if total_baht > ceiling_baht:
+            # Prioritize specific leaf items & PF4C child-relevant items first; put broad ผลผลิต/โครงการ rollups last
+            def _priority_key(it):
+                p_clean = (it.project_name or "").lstrip("- ").strip()
+                is_broad_output = bool(re.match(r'^(?:ผลผลิต|โครงการ)', p_clean))
+                is_child = (it.pf4c_pillar or "Non-Child") != "Non-Child"
+                rank = (2 if is_broad_output else 0) + (0 if is_child else 1)
+                return (rank, float(it.budget_amount or 0))
+
+            sorted_items = sorted(unique_items, key=_priority_key)
+            running_baht = 0.0
+            for it in sorted_items:
+                amt = float(it.budget_amount or 0)
+                if running_baht + amt <= ceiling_baht:
+                    running_baht += amt
+                else:
+                    headroom = ceiling_baht - running_baht
+                    p_clean = (it.project_name or "").lstrip("- ").strip()
+                    is_broad_output = bool(re.match(r'^(?:ผลผลิต|โครงการ)', p_clean))
+                    if headroom >= 100_000.0 and is_broad_output:
+                        it.budget_amount = Decimal(str(round(headroom, 2)))
+                        it.raw_amount = round(headroom / 1_000_000.0, 4) if it.original_unit == "ล้านบาท" else round(headroom, 2)
+                        if "ยอดคงเหลือสุทธิ" not in (it.project_name or ""):
+                            it.project_name = f"{it.project_name} (ยอดคงเหลือสุทธิหลังหักรายการย่อย)"
+                        running_baht = ceiling_baht
+                    else:
+                        _delete_bli(it)
+
+    db.commit()
 
 def classify_row_granularity(project_name: str, row_dict: dict, is_summary_row: bool) -> str:
     """Classifies the hierarchy granularity of a budget row to prevent double-counting across an 850-page book."""
@@ -630,9 +858,35 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
 
             for table_md in tables:
                 try:
-                    df = pd.read_csv(StringIO(table_md), sep='|').dropna(how='all', axis=1).dropna(how='all', axis=0)
-                    df.columns = [col.strip() if isinstance(col, str) else col for col in df.columns]
-                    df = df.loc[:, ~df.columns.str.contains('^Unnamed')]
+                    raw_lines = [ln.strip() for ln in table_md.strip().splitlines() if ln.strip().startswith("|")]
+                    parsed_rows = []
+                    for ln in raw_lines:
+                        inner = ln[1:-1] if ln.endswith("|") else ln[1:]
+                        cells = [c.strip() for c in inner.split("|")]
+                        if all(re.match(r'^[\s\-:]*$', c) for c in cells):
+                            continue
+                        parsed_rows.append(cells)
+
+                    if not parsed_rows:
+                        continue
+
+                    max_cols = max(len(r) for r in parsed_rows)
+                    parsed_rows = [r + [""] * (max_cols - len(r)) for r in parsed_rows]
+
+                    first_row = parsed_rows[0]
+                    first_row_has_budget = any(is_numeric_budget_str(c) for c in first_row)
+                    if first_row_has_budget:
+                        headers = [f"คอลัมน์_{idx+1}" for idx in range(max_cols)]
+                        data_rows = parsed_rows
+                    else:
+                        headers = [h if h else f"คอลัมน์_{idx+1}" for idx, h in enumerate(first_row)]
+                        data_rows = parsed_rows[1:]
+
+                    if not data_rows:
+                        continue
+
+                    df = pd.DataFrame(data_rows, columns=headers)
+                    df = df.replace("", pd.NA).dropna(how='all', axis=1).dropna(how='all', axis=0).fillna("")
 
                     df, shared_hierarchy_state = condition_budget_dataframe(df, shared_hierarchy_state)
 
@@ -650,8 +904,6 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
                         row_items = []
                         has_numeric_budget = False
                         for col in df.columns:
-                            if "Unnamed" in str(col):
-                                continue
                             val = str(row[col]).strip()
                             if val and val != "None" and val != "nan" and not set(val).issubset({'-', ' '}):
                                 row_items.append(f"{col}: {val}")
@@ -682,7 +934,17 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
         if os.path.exists(temp_path):
             os.remove(temp_path)
 
-def process_file(file_path: str, budget_year: int = None, department: str = None, doc_type: str = None, chunk_size: int = 25, stop_event=None):
+def process_file(
+    file_path: str,
+    budget_year: int = None,
+    department: str = None,
+    doc_type: str = None,
+    chunk_size: int = 25,
+    stop_event=None,
+    selected_targets: list = None,
+    force_rescan: bool = False,
+):
+    doc_start_time = time.time()
     model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME = get_model()
 
     db = SessionLocal()
@@ -698,30 +960,69 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
     if budget_year is None or budget_year == 0:
         budget_year = detect_fiscal_year_from_text("", filename)
 
+    # Auto-detect TOC targets when processing a PDF if selected_targets was not explicitly provided
+    if is_pdf and selected_targets is None:
+        toc_info = scan_pdf_toc_structure(file_path)
+        if toc_info.get("has_toc") and toc_info.get("ministries"):
+            if not budget_year:
+                budget_year = toc_info.get("fiscal_year")
+            auto_targets = []
+            for m_obj in toc_info["ministries"]:
+                if m_obj.get("departments"):
+                    auto_targets.extend(m_obj["departments"])
+                else:
+                    auto_targets.append({
+                        "dept_no": "0",
+                        "dept_name": m_obj["ministry_name"],
+                        "clean_name": m_obj["ministry_name"],
+                        "ministry_name": m_obj["ministry_name"],
+                        "book_start": m_obj["book_start"],
+                        "book_end": m_obj["book_end"],
+                        "pdf_start": m_obj["pdf_start"],
+                        "pdf_end": m_obj["pdf_end"],
+                        "sec6_pdf": m_obj["pdf_start"],
+                        "sec7_pdf": m_obj["pdf_start"],
+                        "official_ceiling_m": m_obj.get("official_ceiling_m", 0.0),
+                    })
+            if auto_targets:
+                selected_targets = auto_targets
+                if not department:
+                    department = ", ".join(dict.fromkeys(t["ministry_name"] for t in selected_targets))
+
+    print(f"\n====================================================================")
+    print(f"[START] Starting Document Pipeline: {filename}")
+    print(f"   - Ministry / Dept   : {department or 'Auto-detected from TOC'}")
+    print(f"   - Fiscal Year (BE)  : {budget_year}")
+    print(f"   - Selected Targets  : {len(selected_targets) if selected_targets else 'Full Document'}")
+    print(f"   - Extraction Engine : {extraction_engine} | Embedding: {MODEL_NAME}")
+    print(f"====================================================================", flush=True)
+
     existing_doc = db.query(RawDocument).filter(RawDocument.filename == filename).first()
     resume_start_page = 1
 
     if existing_doc and is_pdf:
         raw_doc = existing_doc
-        print(f"Found existing document: {filename}. Checking progress...")
         from sqlalchemy import func
-        max_page = db.query(func.max(BudgetItem.page_number)).filter(BudgetItem.document_id == raw_doc.id).scalar()
+        max_page_bi = db.query(func.max(BudgetItem.page_number)).filter(BudgetItem.document_id == raw_doc.id).scalar() or 0
+        max_page_bli = db.query(func.max(BudgetLineItem.page_number)).filter(BudgetLineItem.document_id == raw_doc.id).scalar() or 0
+        max_page = max(max_page_bi, max_page_bli)
 
-        if max_page:
+        if max_page > 0 and not selected_targets:
             from pypdf import PdfReader
             total_pages_check = len(PdfReader(file_path).pages)
 
             if max_page >= total_pages_check:
                 resume_start_page = max_page + 1
             else:
-                completed_chunks = max_page // chunk_size
+                completed_chunks = ((max_page - 1) // chunk_size) + 1
                 resume_start_page = (completed_chunks * chunk_size) + 1
-        all_raw_tables = raw_doc.raw_tables or []
+            print(f"[RESUME] Found existing checkpoint for '{filename}' up to Page {max_page} ({completed_chunks if max_page < total_pages_check else 'all'} chunks saved). Resuming from Page {resume_start_page}...", flush=True)
+        all_raw_tables = list(raw_doc.raw_tables or [])
     else:
         raw_doc = RawDocument(
             filename=filename,
             budget_year=budget_year,
-            department_name=department,
+            department_name=department or "Multi-Ministry / TOC",
             document_type=doc_type,
             extracted_data={},
             raw_tables=[]
@@ -732,38 +1033,239 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
         all_raw_tables = []
 
     total_extracted = 0
+    total_pages = 1
+    halted_early = False
     shared_hierarchy_state = {"num_cols": 0, "cols": {}}
+
+    import manifest
 
     if is_pdf:
         from pypdf import PdfReader
         reader = PdfReader(file_path)
         total_pages = len(reader.pages)
 
-        if resume_start_page > total_pages:
-            db.close()
-            return
+        if selected_targets:
+            # Step 3 & 4: Surgical TOC-guided Department/Ministry extraction with Smart DB Skip & Ceiling Guardrail
+            total_target_pages = sum(max(1, (int(t.get("pdf_end", 1)) - int(t.get("sec6_pdf") or t.get("pdf_start") or 1) + 1)) for t in selected_targets)
+            scanned_target_pages = 0
 
-        for start_page in range(resume_start_page, total_pages + 1, chunk_size):
-            if stop_event and stop_event.is_set():
-                break
+            for t_idx, target in enumerate(selected_targets, start=1):
+                if stop_event and stop_event.is_set():
+                    halted_early = True
+                    break
 
-            end_page = min(start_page + chunk_size - 1, total_pages)
+                t_ministry = target.get("ministry_name") or department or "Unknown"
+                t_dept = target.get("dept_name") or t_ministry
+                t_pdf_start = int(target.get("pdf_start") or 1)
+                t_scan_start = int(target.get("sec6_pdf") or t_pdf_start)
+                t_pdf_end = int(target.get("pdf_end") or total_pages)
+                t_ceiling_m = float(target.get("official_ceiling_m") or 0.0)
 
-            if extraction_engine == "llamaparse":
-                extracted_data, raw_tables = extract_with_llamaparse(file_path, start_page, end_page, shared_hierarchy_state=shared_hierarchy_state)
-            else:
-                extracted_data, raw_tables = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI, shared_hierarchy_state=shared_hierarchy_state)
+                # Check if this department (same fiscal year + ministry + page range or dept_tag) is already in PostgreSQL
+                existing_dept_rows = (
+                    db.query(BudgetLineItem)
+                    .filter(
+                        BudgetLineItem.fiscal_year == budget_year,
+                        BudgetLineItem.ministry == t_ministry,
+                        BudgetLineItem.page_number >= t_pdf_start,
+                        BudgetLineItem.page_number <= t_pdf_end,
+                    )
+                    .all()
+                )
 
-            all_raw_tables.extend(raw_tables)
+                dept_status = target.get("status")
+                max_scanned_p = max((it.page_number or 0) for it in existing_dept_rows) if existing_dept_rows else 0
+                is_completed = (dept_status == "completed") or (max_scanned_p >= t_pdf_end - 3)
 
-            if not extracted_data:
-                continue
+                if existing_dept_rows and is_completed and not force_rescan:
+                    print(
+                        f"⏭️ [SKIP {t_idx}/{len(selected_targets)}] {t_ministry} -> {t_dept} "
+                        f"(PDF Pages {t_pdf_start}-{t_pdf_end}) is fully scanned ({len(existing_dept_rows)} items in DB). Skipping!",
+                        flush=True,
+                    )
+                    scanned_target_pages += max(1, t_pdf_end - t_scan_start + 1)
+                    continue
 
-            save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year, department)
-            total_extracted += len(extracted_data)
+                if existing_dept_rows and not is_completed and not force_rescan:
+                    resume_from = target.get("resume_page") or (max_scanned_p + 1)
+                    if resume_from <= t_pdf_end:
+                        t_scan_start = resume_from
+                        print(
+                            f"⏯️ [RESUME {t_idx}/{len(selected_targets)}] {t_ministry} -> {t_dept} "
+                            f"partially scanned up to Page {max_scanned_p}. Resuming from Page {t_scan_start} to {t_pdf_end}...",
+                            flush=True,
+                        )
 
-            import gc
-            gc.collect()
+                if existing_dept_rows and force_rescan:
+                    print(
+                        f"🔄 [OVERWRITE] Clearing {len(existing_dept_rows)} previous rows for {t_ministry} -> {t_dept} before re-scanning...",
+                        flush=True,
+                    )
+                    for old_row in existing_dept_rows:
+                        db.query(SemanticEmbedding).filter(SemanticEmbedding.budget_line_item_id == old_row.id).delete()
+                        db.delete(old_row)
+                    db.commit()
+
+                print(
+                    f"\n🎯 [TARGET {t_idx}/{len(selected_targets)}] {t_ministry} | {t_dept} "
+                    f"(Budget Tables: PDF Pages {t_scan_start}-{t_pdf_end}, Official Ceiling: ฿{t_ceiling_m:,.4f}M)",
+                    flush=True,
+                )
+                shared_hierarchy_state = {"num_cols": 0, "cols": {}}
+
+                for start_page in range(t_scan_start, t_pdf_end + 1, chunk_size):
+                    if stop_event and stop_event.is_set():
+                        halted_early = True
+                        break
+
+                    chunk_t0 = time.time()
+                    end_page = min(start_page + chunk_size - 1, t_pdf_end)
+
+                    if extraction_engine == "llamaparse":
+                        extracted_data, raw_tables = extract_with_llamaparse(
+                            file_path, start_page, end_page, shared_hierarchy_state=shared_hierarchy_state
+                        )
+                    else:
+                        extracted_data, raw_tables = extract_tables_from_batch(
+                            converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI, shared_hierarchy_state=shared_hierarchy_state
+                        )
+
+                    all_raw_tables.extend(raw_tables)
+                    scanned_target_pages += (end_page - start_page + 1)
+
+                    if extracted_data:
+                        save_embeddings_to_db(
+                            db,
+                            raw_doc.id,
+                            extracted_data,
+                            start_page,
+                            model,
+                            IS_BGE,
+                            IS_OPENAI,
+                            openai_client,
+                            MODEL_NAME,
+                            budget_year,
+                            t_ministry,
+                            dept_tag=t_dept,
+                        )
+                        raw_doc.raw_tables = list(all_raw_tables)
+                        db.commit()
+                        total_extracted += len(extracted_data)
+
+                    manifest.update_checkpoint(
+                        filename=filename,
+                        completed_pages=min(total_target_pages, scanned_target_pages),
+                        total_pages=total_target_pages,
+                        budget_year=budget_year,
+                        ministry=t_ministry,
+                        doc_type=doc_type,
+                        local_path=file_path,
+                    )
+                    chunk_dt = time.time() - chunk_t0
+                    print(
+                        f"   [Dept {t_dept} | Pages {start_page}-{end_page}] Extracted {len(extracted_data)} candidate rows ({chunk_dt:.2f}s)",
+                        flush=True,
+                    )
+                    import gc
+                    gc.collect()
+
+                if not halted_early:
+                    reconcile_department_items_with_ceiling(
+                        db=db,
+                        doc_id=raw_doc.id,
+                        fiscal_year=budget_year,
+                        ministry_name=t_ministry,
+                        dept_tag=t_dept,
+                        official_ceiling_m=t_ceiling_m,
+                        page_start=t_pdf_start,
+                        page_end=t_pdf_end,
+                    )
+                    dept_final_rows = (
+                        db.query(BudgetLineItem)
+                        .filter(
+                            BudgetLineItem.fiscal_year == budget_year,
+                            BudgetLineItem.ministry == t_ministry,
+                            BudgetLineItem.page_number >= t_pdf_start,
+                            BudgetLineItem.page_number <= t_pdf_end,
+                        )
+                        .all()
+                    )
+                    dept_final_m = sum(float(r.budget_amount or 0) for r in dept_final_rows) / 1_000_000.0
+                    print(
+                        f"   ✅ [CEILING RECONCILED] {t_dept}: {len(dept_final_rows)} net items | "
+                        f"Reconciled Total: ฿{dept_final_m:,.2f}M (Official Ceiling: ฿{t_ceiling_m:,.2f}M)",
+                        flush=True,
+                    )
+
+            if not halted_early:
+                manifest.remove_checkpoint(filename)
+        else:
+            if resume_start_page > total_pages:
+                print(f"[INFO] All {total_pages} pages of '{filename}' are already processed.", flush=True)
+                manifest.remove_checkpoint(filename)
+                db.close()
+                return
+
+            manifest.update_checkpoint(
+                filename=filename,
+                completed_pages=resume_start_page - 1 if resume_start_page > 1 else 0,
+                total_pages=total_pages,
+                budget_year=budget_year,
+                ministry=department,
+                doc_type=doc_type,
+                local_path=file_path
+            )
+
+            for start_page in range(resume_start_page, total_pages + 1, chunk_size):
+                if stop_event and stop_event.is_set():
+                    halted_early = True
+                    break
+
+                chunk_t0 = time.time()
+                end_page = min(start_page + chunk_size - 1, total_pages)
+
+                if extraction_engine == "llamaparse":
+                    extracted_data, raw_tables = extract_with_llamaparse(file_path, start_page, end_page, shared_hierarchy_state=shared_hierarchy_state)
+                else:
+                    extracted_data, raw_tables = extract_tables_from_batch(converter, file_path, start_page, end_page, MODEL_NAME, IS_OPENAI, shared_hierarchy_state=shared_hierarchy_state)
+
+                all_raw_tables.extend(raw_tables)
+
+                if not extracted_data:
+                    chunk_dt = time.time() - chunk_t0
+                    manifest.update_checkpoint(
+                        filename=filename,
+                        completed_pages=end_page,
+                        total_pages=total_pages,
+                        budget_year=budget_year,
+                        ministry=department,
+                        doc_type=doc_type,
+                        local_path=file_path
+                    )
+                    print(f"   [Chunk {start_page}-{end_page}/{total_pages}] No budget rows extracted ({chunk_dt:.2f}s)", flush=True)
+                    continue
+
+                save_embeddings_to_db(db, raw_doc.id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year, department)
+                raw_doc.raw_tables = list(all_raw_tables)
+                db.commit()
+                manifest.update_checkpoint(
+                    filename=filename,
+                    completed_pages=end_page,
+                    total_pages=total_pages,
+                    budget_year=budget_year,
+                    ministry=department,
+                    doc_type=doc_type,
+                    local_path=file_path
+                )
+                total_extracted += len(extracted_data)
+                chunk_dt = time.time() - chunk_t0
+                print(f"   [Chunk {start_page}-{end_page}/{total_pages}] Saved {len(extracted_data)} candidate rows in {chunk_dt:.2f}s", flush=True)
+
+                import gc
+                gc.collect()
+
+            if not halted_early:
+                manifest.remove_checkpoint(filename)
 
     else:
         if extraction_engine == "llamaparse":
@@ -806,7 +1308,23 @@ def process_file(file_path: str, budget_year: int = None, department: str = None
 
     raw_doc.raw_tables = all_raw_tables
     db.commit()
+    structured_saved = db.query(BudgetLineItem).filter(BudgetLineItem.document_id == raw_doc.id).count()
     db.close()
+
+    total_elapsed = time.time() - doc_start_time
+    mins, secs = divmod(int(total_elapsed), 60)
+    hours, mins = divmod(mins, 60)
+    time_str = f"{hours:02d}h:{mins:02d}m:{secs:02d}s" if hours > 0 else f"{mins:02d}m:{secs:02d}s"
+    status_label = "HALTED EARLY (CHECKPOINT SAVED)" if halted_early else "DOCUMENT PROCESSING COMPLETE"
+
+    print(f"\n====================================================================")
+    print(f"[DONE] {status_label}: {filename}")
+    print(f"   - Ministry / Dept   : {department or 'Unknown'}")
+    print(f"   - Fiscal Year (BE)  : {budget_year}")
+    print(f"   - Total Pages       : {total_pages} pages (Chunk size: {chunk_size})")
+    print(f"   - Structured Items  : {structured_saved} budget rows in DB ({total_extracted} raw chunks evaluated)")
+    print(f"   - Total Time Taken  : {time_str} ({total_elapsed:.2f} seconds)")
+    print(f"====================================================================\n", flush=True)
 
 PF4C_PILLARS = {
     "Early Childhood Development": ("Direct", 1.0, "พัฒนาการเด็กปฐมวัย เงินอุดหนุนเพื่อการเลี้ยงดูเด็กแรกเกิด ศูนย์พัฒนาเด็กเล็ก นมโรงเรียน โภชนาการเด็ก ทารก ปฐมวัย early childhood care grant"),
@@ -857,7 +1375,7 @@ def get_pf4c_vectors(model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, db=Non
         PF4C_VECTORS_CACHE = {"_key": cache_key, "vecs": {k: vecs[i] for i, k in enumerate(active_cats.keys())}}
     return PF4C_VECTORS_CACHE["vecs"], active_cats
 
-def validate_and_route_item(item, db, doc_id, global_page, budget_year, department, model=None, IS_BGE=False, IS_OPENAI=False, openai_client=None, MODEL_NAME=None, dense_vec=None):
+def validate_and_route_item(item, db, doc_id, global_page, budget_year, department, model=None, IS_BGE=False, IS_OPENAI=False, openai_client=None, MODEL_NAME=None, dense_vec=None, dept_tag=None):
     from decimal import Decimal
     import numpy as np
 
@@ -924,26 +1442,41 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             budget_amount = Decimal(str(raw_budget_val)) * Decimal(str(multiplier))
 
             if len(text_cells) == 1:
-                hierarchy_path = [department or "General Plan"]
+                hierarchy_path = [dept_tag or department or "General Plan"]
                 project_name = text_cells[0]
             elif len(text_cells) > 1:
                 hierarchy_path = text_cells[:-1]
+                if dept_tag and (not hierarchy_path or dept_tag not in hierarchy_path[0]):
+                    hierarchy_path = [dept_tag] + hierarchy_path
                 project_name = text_cells[-1]
             else:
-                hierarchy_path = [department or "Unknown"]
+                hierarchy_path = [dept_tag or department or "Unknown"]
                 project_name = "Unknown Project"
 
-            strategic_plan = hierarchy_path[0] if hierarchy_path else "Unknown"
+            strategic_plan = hierarchy_path[1] if (dept_tag and len(hierarchy_path) > 1) else (hierarchy_path[0] if hierarchy_path else "Unknown")
             hierarchy_breadcrumb = " | ".join(hierarchy_path)
 
             is_summary_row = False
-            if re.match(r'^(?:รวม|รวมทั้งสิ้น|รวมงบประมาณ|รวมแผนงาน|รวมผลผลิต|รวมรายการ|รวมเงิน|งบประมาณรายจ่าย)', project_name.lstrip("- ").strip()) or \
-               re.match(r'^(?:รวม|รวมทั้งสิ้น|รวมงบประมาณ|รวมแผนงาน|รวมผลผลิต|รวมรายการ|รวมเงิน)', thai_text):
+            clean_proj = re.sub(r'\*', '', project_name).lstrip("- ").strip()
+            clean_proj_compact = clean_proj.replace(" ", "")
+            dept_thai = (department or "").split("(")[0].strip()
+
+            if (
+                re.match(r'^(?:รวม|รวมทั้งสิ้น|รวมทั้งหมด|รวมงบประมาณ|รวมแผนงาน|รวมผลผลิต|รวมรายการ|รวมเงิน|งบประมาณรายจ่าย|เงินนอกงบประมาณ|หมุดหมายที่)', clean_proj_compact)
+                or re.match(r'^(?:รวม|รวมทั้งสิ้น|รวมทั้งหมด|รวมงบประมาณ|รวมแผนงาน|รวมผลผลิต|รวมรายการ|รวมเงิน|งบประมาณรายจ่าย|เงินนอกงบประมาณ)', thai_text.replace(" ", ""))
+                or re.match(r'^กระทรวง[^\s]+$', clean_proj)
+                or (dept_thai and clean_proj == dept_thai)
+                or clean_proj == (department or "").strip()
+            ):
                 is_summary_row = True
+
+            # Never store ministry-wide totals (งบประมาณรายจ่าย / เงินนอกงบประมาณ) or summary rollup rows as budget line items
+            if is_summary_row or "งบประมาณรายจ่ายของหน่วยรับงบประมาณ" in thai_text.replace(" ", "") or "หน่วยงานในกำกับ" in thai_text.replace(" ", "") or "หน่วยงานในก ากับ" in thai_text:
+                return False, None
 
             granularity_level = classify_row_granularity(project_name, row_data, is_summary_row)
             # Skip salary/rent/utility sub-expense breakdowns so they don't double-count the parent project
-            if granularity_level == "expense_detail":
+            if granularity_level in ("expense_detail", "summary"):
                 return False, None
 
             pf4c_pillar = "Non-Child"
@@ -956,18 +1489,29 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
             active_cats = load_active_pf4c_categories(db)
             scored_pillars = []
 
-            if model and dense_vec is not None:
-                pf4c_vecs, active_cats = get_pf4c_vectors(model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, db=db)
-                for pillar, p_vec in pf4c_vecs.items():
+            pf4c_vecs = {}
+            if (model is not None or openai_client is not None) and dense_vec is not None:
+                try:
+                    pf4c_vecs, active_cats = get_pf4c_vectors(model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, db=db)
+                except Exception:
+                    pf4c_vecs = {}
+
+            for pillar, (tier_val, weight_val, kw_text) in active_cats.items():
+                sim = 0.0
+                if pillar in pf4c_vecs and dense_vec is not None:
+                    p_vec = pf4c_vecs[pillar]
                     dot_product = np.dot(dense_vec, p_vec)
                     norm1 = np.linalg.norm(dense_vec)
                     norm2 = np.linalg.norm(p_vec)
                     sim = float(dot_product / (norm1 * norm2)) if norm1 > 0 and norm2 > 0 else 0.0
-                    # Boost score if explicit Thai keywords from category definition appear in the text
-                    cat_keywords = [w.strip() for w in active_cats[pillar][2].split() if len(w.strip()) >= 3 and not w.isascii()]
-                    kw_hit = any(kw in thai_text for kw in cat_keywords)
-                    scored_pillars.append((sim, kw_hit, pillar))
+                # Boost score if explicit Thai keywords from category definition appear in the text
+                cat_keywords = [w.strip() for w in kw_text.split() if len(w.strip()) >= 3 and not w.isascii()]
+                kw_hit = any(kw in thai_text for kw in cat_keywords)
+                if kw_hit and sim < 0.72:
+                    sim = max(sim, 0.72)
+                scored_pillars.append((sim, kw_hit, pillar))
 
+            if scored_pillars:
                 scored_pillars.sort(key=lambda x: (x[1], x[0]), reverse=True)
                 best_sim, best_kw_hit, best_pillar = scored_pillars[0]
                 similarity_confidence = best_sim
@@ -1037,7 +1581,7 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
     # Skip non-table or zero-budget items instead of storing unrelated text chunks
     return False, None
 
-def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year=None, department=None):
+def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, budget_year=None, department=None, dept_tag=None):
     texts_to_embed = [item["thai_text"][:2000] for item in extracted_data]
     for i, item in enumerate(extracted_data):
         item["thai_text"] = texts_to_embed[i]
@@ -1084,7 +1628,7 @@ def save_embeddings_to_db(db, doc_id, extracted_data, start_page, model, IS_BGE,
     for i, item in enumerate(extracted_data):
         global_page = item.get("page_number", start_page)
         vec = dense_vecs[i] if i < len(dense_vecs) else None
-        handled, created_item = validate_and_route_item(item, db, doc_id, global_page, budget_year, department, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, vec)
+        handled, created_item = validate_and_route_item(item, db, doc_id, global_page, budget_year, department, model, IS_BGE, IS_OPENAI, openai_client, MODEL_NAME, vec, dept_tag=dept_tag)
 
         if handled and isinstance(created_item, BudgetLineItem):
             budget_item = BudgetItem(
