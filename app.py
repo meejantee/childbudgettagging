@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import datetime
+import re
 import plotly.express as px
 import plotly.graph_objects as go
 import os
@@ -21,8 +22,8 @@ st.set_page_config(page_title="UNICEF Thailand: Child Budget Tagging (PF4C)", la
 # 5 Official Accent Colours: #98DFF9 (Light Cyan), #2653B9 (Royal Blue), #014C45 (Deep Teal), #FFC20E (Golden Yellow), #FF7100 (Vibrant Orange)
 UNICEF_COLORS = {
     "Direct": "#00AEEF",       # UNICEF Primary Blue
-    "Indirect": "#FF7100",     # UNICEF Accent Vibrant Orange
-    "Unrelated": "#98DFF9",    # UNICEF Accent Light Cyan
+    "Indirect": "#98DFF9",     # UNICEF Accent Light Cyan (Secondary Child-related)
+    "Unrelated": "#FF7100",    # UNICEF Accent Vibrant Orange (Non-child / Unrelated)
 }
 
 CATEGORY_PALETTE = [
@@ -311,6 +312,7 @@ def get_mock_pf4c_demo_dataframe(cat_weights: dict) -> pd.DataFrame:
             "Page": 1,
             "Fiscal Year": fy,
             "Ministry": min_name,
+            "Department / Agency": strat,
             "Strategic Plan": strat,
             "Project / Plan Name": f"[MOCK] {proj}",
             "PF4C Category": p_cat,
@@ -332,6 +334,21 @@ def get_mock_pf4c_demo_dataframe(cat_weights: dict) -> pd.DataFrame:
         })
     return pd.DataFrame(rows)
 
+def fix_thai_spelling_glitches(text: str) -> str:
+    """Normalizes broken Thai Sara Am (ำ) and misplaced tone marks from PDF extractors."""
+    if not text:
+        return text
+    # 1. Broken Sara Am with tone marks (e.g. ต ่า -> ต่ำ, น ้ำ -> น้ำ)
+    text = re.sub(r'([ก-ฮ])\s+([\u0e48-\u0e4b])\s*า', r'\1\2ำ', text)
+    text = re.sub(r'([ก-ฮ])([\u0e48-\u0e4b])\s+า', r'\1\2ำ', text)
+    # 2. Spurious space in เป้าหมาย (e.g. ป้ าหมาย -> เป้าหมาย)
+    text = re.sub(r'ป้\s+าหมาย', 'เป้าหมาย', text)
+    # 3. Broken Sara Am without tone marks (e.g. ด า -> ดำ, อ า -> อำ, ส า -> สำ, ก า -> กำ, ต า -> ตำ, ท า -> ทำ)
+    text = re.sub(r'([ก-ฮ])\s+า', r'\1ำ', text)
+    # 4. Nikhahit + Sara Aa (ํ + า -> ำ)
+    text = re.sub(r'\u0e4d\s*า', 'ำ', text)
+    return text
+
 @st.cache_data(ttl=20)
 def get_budget_data():
     db = SessionLocal()
@@ -347,7 +364,8 @@ def get_budget_data():
             pillar = item.pf4c_pillar or "Non-Child"
             tier = item.relevance_tier or "Unrelated"
             weight = item.child_weight
-            if pillar in cat_weights and not item.is_verified:
+            # Only fallback to category default weight if item doesn't have an explicit weight
+            if weight is None and pillar in cat_weights:
                 tier = cat_weights[pillar][0]
                 weight = cat_weights[pillar][1]
             elif weight is None:
@@ -356,7 +374,17 @@ def get_budget_data():
             gross_baht = float(item.budget_amount or 0.0)
             weighted_baht = gross_baht * weight
 
-            ministry_label = item.ministry if item.ministry and item.ministry != "Unknown" else "กระทรวงมหาดไทย (MoI)"
+            ministry_label = item.ministry if item.ministry and item.ministry != "Unknown" else "กระทรวงการพัฒนาสังคมและความมั่นคงของมนุษย์"
+
+            # Clean Department / Agency name from hierarchy or strategic_plan
+            hp = item.hierarchy_path
+            raw_dept = hp[0] if (hp and len(hp) > 0) else (item.strategic_plan or "Unknown")
+            dept_clean = re.sub(r'^\(\s*\d+\s*\)\s*', '', str(raw_dept)).strip()
+            if not dept_clean or dept_clean in ("Unknown", "General Plan"):
+                dept_clean = item.strategic_plan or "Unknown"
+
+            cleaned_dept = fix_thai_spelling_glitches(dept_clean)
+            cleaned_proj = fix_thai_spelling_glitches(item.project_name or "Unknown")
 
             rows.append({
                 "ID": item.id,
@@ -364,8 +392,9 @@ def get_budget_data():
                 "Page": item.page_number,
                 "Fiscal Year": item.fiscal_year,
                 "Ministry": ministry_label,
-                "Strategic Plan": item.strategic_plan or "Unknown",
-                "Project / Plan Name": item.project_name or "Unknown",
+                "Department / Agency": cleaned_dept,
+                "Strategic Plan": cleaned_dept,
+                "Project / Plan Name": cleaned_proj,
                 "PF4C Category": pillar,
                 "Secondary Category": item.secondary_pillar or "-",
                 "Relevance Tier": tier,
@@ -386,6 +415,52 @@ def get_budget_data():
         return pd.DataFrame(rows)
     finally:
         db.close()
+
+def apply_table_tier_styling(df: pd.DataFrame):
+    """Applies subtle pastel row tint and pill badge styling to the Relevance Tier column."""
+    if df.empty:
+        return df
+
+    def highlight_rows(row):
+        tier = row.get("Relevance Tier")
+        if tier == "Direct":
+            # Subtle UNICEF light blue tint
+            return ["background-color: #F0F9FF;"] * len(row)
+        elif tier == "Indirect":
+            # Subtle UNICEF light cyan tint
+            return ["background-color: #F0FDFA;"] * len(row)
+        elif tier == "Unrelated":
+            # Very subtle warm peach tint
+            return ["background-color: #FFFDF9;"] * len(row)
+        return [""] * len(row)
+
+    def style_tier_cell(val):
+        if val == "Direct":
+            return "background-color: #BAE6FD; color: #0369A1; font-weight: 700; border-radius: 4px;"
+        elif val == "Indirect":
+            return "background-color: #A5F3FC; color: #0E7490; font-weight: 700; border-radius: 4px;"
+        elif val == "Unrelated":
+            return "background-color: #FFEDD5; color: #C2410C; font-weight: 700; border-radius: 4px;"
+        return ""
+
+    def style_weight_cell(val):
+        try:
+            v = float(val)
+            if v >= 100.0:
+                return "color: #0369A1; font-weight: 700;"
+            elif v > 0.0:
+                return "color: #0E7490; font-weight: 700;"
+            else:
+                return "color: #94A3B8;"
+        except Exception:
+            return ""
+
+    styler = df.style.apply(highlight_rows, axis=1)
+    if "Relevance Tier" in df.columns:
+        styler = styler.map(style_tier_cell, subset=["Relevance Tier"])
+    if "Child Weight (%)" in df.columns:
+        styler = styler.map(style_weight_cell, subset=["Child Weight (%)"])
+    return styler
 
 @st.cache_data(ttl=20)
 def get_pending_reviews():
@@ -1448,22 +1523,23 @@ with tab2:
                 with mc2:
                     st.markdown("#### Breakdown by Department / Agency (`หน่วยงาน`)")
                     strat_df = (
-                        min_df.groupby(["Strategic Plan", "Relevance Tier"], as_index=False)["Budget (Million Baht)"]
+                        min_df.groupby(["Department / Agency", "Relevance Tier"], as_index=False)["Budget (Million Baht)"]
                         .sum()
                         .sort_values("Budget (Million Baht)", ascending=True)
                     )
                     fig_strat = px.bar(
                         strat_df,
                         x="Budget (Million Baht)",
-                        y="Strategic Plan",
+                        y="Department / Agency",
                         color="Relevance Tier",
+                        category_orders={"Relevance Tier": ["Direct", "Indirect", "Unrelated"]},
                         orientation="h",
                         color_discrete_map=UNICEF_COLORS,
                         text_auto=",.2f"
                     )
                     fig_strat.update_layout(
                         separators=".,",
-                        yaxis=dict(title=""),
+                        yaxis=dict(title="", tickfont=dict(size=12)),
                         xaxis=dict(title="Budget (Million Baht)", tickformat=",.0f"),
                         margin=dict(t=15, l=10, r=10, b=10),
                         height=380,
@@ -1516,7 +1592,7 @@ with tab2:
                 # Apply Cross-Filters to Table
                 table_df = min_df.copy()
                 if filter_dept:
-                    table_df = table_df[table_df["Strategic Plan"] == filter_dept]
+                    table_df = table_df[table_df["Department / Agency"] == filter_dept]
                 if filter_tier:
                     table_df = table_df[table_df["Relevance Tier"] == filter_tier]
                 if filter_cat:
@@ -1548,13 +1624,18 @@ with tab2:
                             st.rerun()
 
                 sort_col = "Weighted Child Budget (Million Baht)" if (table_df["Weighted Child Budget (Million Baht)"].sum() > 0) else "Budget (Million Baht)"
+                display_cols = [
+                    "Source", "Page", "Fiscal Year", "Department / Agency", "Project / Plan Name",
+                    "PF4C Category", "Secondary Category", "Relevance Tier", "Child Weight (%)",
+                    "Budget (Million Baht)", "Weighted Child Budget (Million Baht)"
+                ]
+                sorted_df = table_df[display_cols].sort_values(sort_col, ascending=False)
+                styled_df = apply_table_tier_styling(sorted_df)
+
                 st.dataframe(
-                    table_df[[
-                        "Source", "Page", "Fiscal Year", "Strategic Plan", "Project / Plan Name",
-                        "PF4C Category", "Secondary Category", "Relevance Tier", "Child Weight (%)",
-                        "Budget (Million Baht)", "Weighted Child Budget (Million Baht)"
-                    ]].sort_values(sort_col, ascending=False),
+                    styled_df,
                     column_config={
+                        "Department / Agency": st.column_config.TextColumn("Department / Agency", width="medium"),
                         "Budget (Million Baht)": st.column_config.NumberColumn("Budget (Million Baht)", format="%,.2f"),
                         "Weighted Child Budget (Million Baht)": st.column_config.NumberColumn("Weighted Child Budget (Million Baht)", format="%,.2f"),
                         "Child Weight (%)": st.column_config.NumberColumn("Child Weight (%)", format="%.0f%%"),
@@ -1679,8 +1760,9 @@ with tab2:
                 "PF4C Category", "Secondary Category", "Relevance Tier", "Child Weight (%)",
                 "Raw Amount", "Unit", "Budget (Million Baht)", "Weighted Child Budget (Million Baht)", "Verified"
             ]
+            styled_line_df = apply_table_tier_styling(table_df[display_cols])
             st.dataframe(
-                table_df[display_cols],
+                styled_line_df,
                 column_config={
                     "Raw Amount": st.column_config.NumberColumn("Raw Amount", format="%,.2f"),
                     "Budget (Million Baht)": st.column_config.NumberColumn("Budget (Million Baht)", format="%,.2f"),

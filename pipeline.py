@@ -102,6 +102,9 @@ def clean_thai_pdf_text(text: str) -> str:
     text = re.sub(r'([\u0e01-\u0e2e])า([\u0e48-\u0e4b])', r'\1\2า', text)
     # 3. Fix spurious space before upper/tone mark (e.g. "ตัวชี้ว ัด" -> "ตัวชี้วัด")
     text = re.sub(r'([\u0e01-\u0e2e])\s+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])', r'\1\2', text)
+    # 3b. Fix Mai Taikhu separated from final consonant (except ก็): e.g. "เป ็ น" -> "เป็น", "เด็ ก" -> "เด็ก"
+    text = re.sub(r'([ข-ฮ])\u0e47\s+([กงดนบมยรลว])', '\\1\u0e47\\2', text)
+    text = re.sub(r'ป้\s+อง', 'ป้อง', text)
     # 4. Fix spurious space immediately after a tone mark / upper vowel inside a syllable
     # (e.g. "ล้ านบาท" -> "ล้านบาท", "มั่ นคง" -> "มั่นคง", "ยั่ งยืน" -> "ยั่งยืน", "ข้ อมูล" -> "ข้อมูล", "ครบถ้ วน" -> "ครบถ้วน", "ท้ องถิ่น" -> "ท้องถิ่น", "แวดล้ อม" -> "แวดล้อม", "สินค้ า" -> "สินค้า", "ฟื้ นฟู" -> "ฟื้นฟู", "เข้ า" -> "เข้า")
     text = re.sub(
@@ -109,13 +112,12 @@ def clean_thai_pdf_text(text: str) -> str:
         r'\1',
         text
     )
-    # 5. Fix broken Sara Am "ำ" decomposed into "<consonant> า" (e.g. "จ าแนก" -> "จำแนก", "ด าเนิน" -> "ดำเนิน", "ส านักงาน" -> "สำนักงาน", "ก าหนด" -> "กำหนด", "ต าบล" -> "ตำบล", "อ านาจ" -> "อำนาจ", "ประจ า" -> "ประจำ", "น าไป" -> "นำไป", "ชั้นน า" -> "ชั้นนำ", "ท าลาย" -> "ทำลาย")
-    text = re.sub(
-        r'(?<![\u0e01-\u0e2e])(ประจ|แนะน|ผู้น|ชั้นน|[จดสกทนตอคลบพยรห])\s+า(?=แนก|นวน|เนิน|นักงาน|เร็จ|เนา|รวจ|คัญ|หนด|จัด|กับ|ลาย|งาน|เนียบ|ไป|บล|รวจ|แหน่ง|นาจ|เภอ|นวย|ขอ|ดับ|คลอง|บัด|รุง|\b|\s|$)',
-        r'\1ำ',
-        text
-    )
-    text = re.sub(r'รายการค่า\s+ด\s*าเนินการ', 'รายการค่าดำเนินการ', text)
+    # 5. Fix broken Sara Am "ำ" decomposed into "<consonant> า" or with tone marks (e.g. "จ าแนก" -> "จำแนก", "ด าเนิน" -> "ดำเนิน", "อ านวย" -> "อำนวย", "ต ่า" -> "ต่ำ")
+    text = re.sub(r'([ก-ฮ])\s+([\u0e48-\u0e4b])\s*า', r'\1\2ำ', text)
+    text = re.sub(r'([ก-ฮ])([\u0e48-\u0e4b])\s+า', r'\1\2ำ', text)
+    text = re.sub(r'([ก-ฮ])\s+า', r'\1ำ', text)
+    text = re.sub(r'\u0e4d\s*า', 'ำ', text)
+    text = re.sub(r'ป้\s+าหมาย', 'เป้าหมาย', text)
     # 6. Fix common dropped tone/vowel words from Budget Bureau PDFs
     replacements = {
         "เป าหมาย": "เป้าหมาย",
@@ -463,6 +465,154 @@ def should_process_pdf_page(page_text: str) -> bool:
 from toc_scanner import scan_pdf_toc_structure
 
 
+def extract_page_project_anchors(page_text: str) -> List[Dict[str, Any]]:
+    """
+    Scans raw page text for parent project/output anchor headers ('โครงการ' / 'ผลผลิต')
+    and extracts their full unabbreviated title and FY control total (Baht) when available.
+    """
+    anchors = []
+    if not page_text:
+        return anchors
+
+    lines = [re.sub(r'\s+', ' ', clean_thai_pdf_text(ln)).strip() for ln in page_text.splitlines()]
+    lines = [ln for ln in lines if ln]
+
+    is_detail_section = any("รายละเอียดงบประมาณจำแนกตามงบรายจ่าย" in ln for ln in lines[:4])
+    top_standalone_baht = None
+    if is_detail_section and len(lines) > 1:
+        m_top = re.match(r'^(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(ล้านบาท|บาท)$', lines[1])
+        if m_top:
+            val = float(m_top.group(1).replace(',', ''))
+            top_standalone_baht = val * 1_000_000.0 if m_top.group(2) == "ล้านบาท" else val
+
+    header_re = re.compile(
+        r'^(?:(\d+(?:\.\d+)*)\s+)?(โครงการ|ผลผลิต)(?:\s*ที่\s*(\d+))?\s*:\s*(.+)$'
+    )
+    trailing_amt_re = re.compile(r'^(.+?)\s+(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(ล้านบาท|บาท)?$')
+    stop_next_re = re.compile(
+        r'^(?:- |\d+(?:\.\d+)*\s+|รายละเอียด|วัตถุประสงค์|สถานที่|ระยะเวลา|วงเงิน|งบประมาณ|เป้าหมาย|ตัวชี้วัด|เชิงปริมาณ|เชิงคุณภาพ|\(\d+\)|โครงการ|ผลผลิต)'
+    )
+
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m = header_re.match(ln)
+        if m:
+            sec_num, kind, item_num, rest = m.group(1), m.group(2), m.group(3), m.group(4).strip()
+            combined = rest
+            j = i + 1
+            while j < len(lines) and j <= i + 2:
+                nxt = lines[j]
+                if trailing_amt_re.match(combined) and ("บาท" in combined or sec_num):
+                    break
+                if stop_next_re.match(nxt) or re.match(r'^\d+$', nxt):
+                    break
+                combined = f"{combined} {nxt}".strip()
+                j += 1
+
+            combined = re.split(r'\s+(?:เชิงคุณภาพ|เชิงปริมาณ|ตัวชี้วัด|วัตถุประสงค์|หน่วย\s*:)\s*', combined)[0].strip()
+
+            ceiling_baht = None
+            title = combined
+            m_amt = trailing_amt_re.match(combined)
+            if m_amt and (m_amt.group(3) or (sec_num and ',' in m_amt.group(2))):
+                title = m_amt.group(1).strip()
+                if is_detail_section or ("วงเงินทั้งสิ้นของโครงการ" not in page_text):
+                    num_val = float(m_amt.group(2).replace(',', ''))
+                    unit = m_amt.group(3) or "บาท"
+                    ceiling_baht = num_val * 1_000_000.0 if unit == "ล้านบาท" else num_val
+
+            if ceiling_baht is None and is_detail_section and top_standalone_baht is not None:
+                ceiling_baht = top_standalone_baht
+
+            title = re.sub(r'\s+\(\d+\)\s+รถโดยสาร.*$', '', title).strip()
+            title = re.sub(r'\s+', ' ', title).strip()
+            full_label = f"{kind}ที่ {item_num} : {title}" if item_num else f"{kind} : {title}"
+            prefix_norm = re.sub(r'[\s:\-]+', '', title)[:18]
+            anchors.append({
+                "kind": kind,
+                "item_num": item_num,
+                "title": title,
+                "full_label": full_label,
+                "ceiling_baht": ceiling_baht,
+                "prefix_norm": prefix_norm,
+                "is_detail": is_detail_section,
+            })
+            i = j
+            continue
+        i += 1
+    return anchors
+
+
+def update_anchor_state_and_enrich(
+    page_anchors: List[Dict[str, Any]],
+    shared_hierarchy_state: dict,
+    semantic_string: str = None,
+    row_dict: dict = None,
+):
+    """
+    Registers page project anchors in shared_hierarchy_state and enriches a row's
+    semantic string & expanded anchor title when truncated or nested under a parent project.
+    """
+    if shared_hierarchy_state is None:
+        return semantic_string, None, None
+
+    known = shared_hierarchy_state.setdefault("known_anchors", {})
+    for a in (page_anchors or []):
+        t_norm = re.sub(r'[\s:\-]+', '', a["title"])
+        key = (a["kind"], a.get("item_num") or "", t_norm[:28])
+        existing = known.get(key)
+        if not existing or (a.get("ceiling_baht") and not existing.get("ceiling_baht")) or len(a["title"]) > len(existing["title"]):
+            merged = dict(existing or {})
+            merged.update({k: v for k, v in a.items() if v is not None})
+            known[key] = merged
+        if a.get("is_detail"):
+            shared_hierarchy_state["current_anchor"] = known[key]
+
+    if semantic_string is None:
+        return None, None, shared_hierarchy_state.get("current_anchor")
+
+    expanded_name = None
+    active_anchor = shared_hierarchy_state.get("current_anchor")
+    is_broad_row = False
+
+    if row_dict:
+        for val in row_dict.values():
+            s = clean_thai_pdf_text(str(val).strip()).lstrip("- ").strip()
+            m_hdr = re.match(r'^(โครงการ|ผลผลิต)(?:\s*ที่\s*(\d+))?\s*:\s*(.+)$', s)
+            if m_hdr:
+                is_broad_row = True
+                kind, item_num, body = m_hdr.group(1), m_hdr.group(2), m_hdr.group(3).strip()
+                body_norm = re.sub(r'[\s:\-]+', '', body)
+                if len(body_norm) >= 8:
+                    cands = []
+                    for (akind, a_inum, _), a in known.items():
+                        if akind != kind:
+                            continue
+                        title_norm = re.sub(r'[\s:\-]+', '', a["title"])
+                        if title_norm.startswith(body_norm) or body_norm.startswith(title_norm[:min(24, len(title_norm))]):
+                            score = (1 if (item_num and a_inum == item_num) else 0, len(a["title"]))
+                            cands.append((score, a))
+                    if cands:
+                        cands.sort(key=lambda x: x[0], reverse=True)
+                        best_a = cands[0][1]
+                        if len(best_a["title"]) > len(body) + 3:
+                            expanded_name = f"{kind}ที่ {item_num} : {best_a['title']}" if item_num else f"{kind} : {best_a['title']}"
+                            semantic_string = f"{semantic_string} | โครงการเต็ม: {expanded_name}"
+                break
+
+    parent_label = None
+    if not is_broad_row and active_anchor and "โครงการหลัก:" not in semantic_string:
+        parent_label = active_anchor.get("full_label")
+        ceil_b = active_anchor.get("ceiling_baht")
+        if ceil_b and ceil_b > 0:
+            semantic_string = f"{semantic_string} | โครงการหลัก: {parent_label} (วงเงินโครงการ: {ceil_b:,.2f} บาท)"
+        else:
+            semantic_string = f"{semantic_string} | โครงการหลัก: {parent_label}"
+
+    return semantic_string, expanded_name, parent_label
+
+
 def reconcile_department_items_with_ceiling(
     db,
     doc_id: int,
@@ -472,9 +622,11 @@ def reconcile_department_items_with_ceiling(
     official_ceiling_m: float,
     page_start: int,
     page_end: int,
+    commit: bool = True,
 ):
     """
-    Deduplicates parent rollup rows within a scanned Department and enforces the Official Budget Ceiling
+    Deduplicates parent rollup rows within a scanned Department, enforces local project
+    ceilings (parent โครงการ/ผลผลิต vs. sub-items), and enforces the Official Budget Ceiling
     (official_ceiling_m in Million Baht) so extracted items never double-count or exceed the department total.
     """
     from decimal import Decimal
@@ -497,21 +649,33 @@ def reconcile_department_items_with_ceiling(
         db.query(SemanticEmbedding).filter(SemanticEmbedding.budget_line_item_id == bli_obj.id).delete()
         db.delete(bli_obj)
 
-    # 1. Remove pure outline headers (Plan headers, Budget category headers 1..5, sub-headers 1.1..4.2)
+    # 1. Remove pure outline headers, multi-year MTEF commitment breakdown rows, and Unknown placeholders
     outline_header_re = re.compile(
         r'^(?:'
         r'(?:\d+\.\s*)?แผนงาน|'
         r'[1-5]\.\s*งบ(?:บุคลากร|ดำเนินงาน|ด\s*าเนินงาน|ลงทุน|เงินอุดหนุน|รายจ่ายอื่น)|'
         r'[1-5]\.[1-9]\s*(?:เงินเดือน|ค่าจ้าง|ค่าตอบแทน|ค่าวัสดุ|ค่าสาธารณูปโภค|ค่าครุภัณฑ์|ค่าที่ดิน|เงินอุดหนุนทั่วไป|เงินอุดหนุนเฉพาะกิจ)|'
         r'[12]\)\s*เงินอุดหนุน(?:ทั่วไป|เฉพาะกิจ)$|'
-        r'รวมทั้งสิ้น|งบประมาณรายจ่าย|ประเด็นยุทธศาสตร์|หมุดหมายที่'
+        r'รวมทั้งสิ้น|งบประมาณรายจ่าย|ประเด็นยุทธศาสตร์|หมุดหมายที่|'
+        r'วงเงินทั้งสิ้น$|ปี\s*25\d{2}\s*(?:ตั้งงบประมาณ|ผูกพันงบประมาณ)|Unknown Project$'
         r')'
     )
+
+    # Identify pages that contain specific numbered capital sub-items (1), (2), ... under 4-level headings (e.g. 2.1.2.1 ค่าก่อสร้าง...)
+    pages_with_numbered_subitems = set()
+    for it in items:
+        p_clean = re.sub(r'\s+', ' ', (it.project_name or "").lstrip("- ").strip())
+        if re.match(r'^\(\s*\d+\s*\)\s+\S', p_clean):
+            pages_with_numbered_subitems.add(it.page_number)
 
     surviving = []
     for it in items:
         p_clean = re.sub(r'\s+', ' ', (it.project_name or "").lstrip("- ").strip())
-        if outline_header_re.search(p_clean):
+        is_four_level_cap_hdr = bool(
+            re.match(r'^\d+\.\d+\.\d+\.\d+\s+(?:ครุภัณฑ์|ค่าก่อสร้าง|ค่าที่ดิน)', p_clean)
+            and it.page_number in pages_with_numbered_subitems
+        )
+        if outline_header_re.search(p_clean) or is_four_level_cap_hdr:
             _delete_bli(it)
         else:
             surviving.append(it)
@@ -546,6 +710,58 @@ def reconcile_department_items_with_ceiling(
             seen_keys.add(key)
             unique_items.append(it)
 
+    # 3.5. Local Project-Anchor Ceiling Reconciliation:
+    # For each parent anchor row (โครงการ/ผลผลิต), check leaf items linked to its title via โครงการหลัก
+    # so sub-items under a project never double-count the parent project header.
+    broad_parents = []
+    leaf_candidates = []
+    for it in unique_items:
+        p_clean = (it.project_name or "").lstrip("- ").strip()
+        if re.match(r'^(?:ผลผลิต|โครงการ)', p_clean):
+            broad_parents.append(it)
+        else:
+            leaf_candidates.append(it)
+
+    if broad_parents and leaf_candidates:
+        kept_after_local = list(leaf_candidates)
+        for p_item in broad_parents:
+            p_clean = (p_item.project_name or "").lstrip("- ").strip()
+            if "ยอดคงเหลือสุทธิ" in p_clean:
+                kept_after_local.append(p_item)
+                continue
+
+            p_base = re.sub(r'\s*\(ยอดคงเหลือสุทธิหลังหักรายการย่อย\)$', '', p_clean)
+            p_body = re.sub(r'^(?:ผลผลิต|โครงการ)(?:\s*ที่\s*\d+)?\s*:\s*', '', p_base)
+            p_norm = re.sub(r'[\s:\-]+', '', p_body)[:16]
+            p_amt = float(p_item.budget_amount or 0)
+
+            linked_leaves = []
+            if len(p_norm) >= 8:
+                for l_item in leaf_candidates:
+                    ctx = l_item.enriched_context or ""
+                    m_anc = re.search(r'โครงการหลัก:\s*([^|]+)', ctx)
+                    if m_anc:
+                        anc_body = re.sub(r'^(?:ผลผลิต|โครงการ)(?:\s*ที่\s*\d+)?\s*:\s*', '', m_anc.group(1).strip())
+                        anc_norm = re.sub(r'[\s:\-]+', '', anc_body)[:16]
+                        if anc_norm == p_norm or (len(p_norm) >= 8 and (anc_norm.startswith(p_norm[:12]) or p_norm.startswith(anc_norm[:12]))):
+                            linked_leaves.append(l_item)
+
+            if linked_leaves:
+                sub_sum = sum(float(l.budget_amount or 0) for l in linked_leaves)
+                remainder = p_amt - sub_sum
+                if remainder >= 100_000.0:
+                    p_item.budget_amount = Decimal(str(round(remainder, 2)))
+                    p_item.raw_amount = round(remainder / 1_000_000.0, 4) if p_item.original_unit == "ล้านบาท" else round(remainder, 2)
+                    if "ยอดคงเหลือสุทธิ" not in (p_item.project_name or ""):
+                        p_item.project_name = f"{p_base} (ยอดคงเหลือสุทธิหลังหักรายการย่อย)"
+                    kept_after_local.append(p_item)
+                else:
+                    _delete_bli(p_item)
+            else:
+                kept_after_local.append(p_item)
+
+        unique_items = kept_after_local
+
     # 4. Enforce Official Ceiling Guardrail (official_ceiling_m in Million Baht)
     if official_ceiling_m and official_ceiling_m > 0:
         ceiling_baht = float(official_ceiling_m) * 1_000_000.0
@@ -578,7 +794,10 @@ def reconcile_department_items_with_ceiling(
                     else:
                         _delete_bli(it)
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 def classify_row_granularity(project_name: str, row_dict: dict, is_summary_row: bool) -> str:
     """Classifies the hierarchy granularity of a budget row to prevent double-counting across an 850-page book."""
@@ -604,11 +823,13 @@ def classify_row_granularity(project_name: str, row_dict: dict, is_summary_row: 
         return "plan_rollup"
     return "project_output"
 
-def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dict = None, base_page_num=1, model_name="BAAI/bge-m3", is_openai=False) -> List[Dict[str, Any]]:
+def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dict = None, base_page_num=1, model_name="BAAI/bge-m3", is_openai=False, shared_hierarchy_state: dict = None, page_anchors_map: dict = None) -> List[Dict[str, Any]]:
     extracted_data = []
     tokenizer_name = model_name if not is_openai else "sentence-transformers/all-MiniLM-L6-v2"
     chunker = HybridChunker(tokenizer=tokenizer_name)
     seen_table_refs = set()
+    if shared_hierarchy_state is None:
+        shared_hierarchy_state = {"num_cols": 0, "cols": {}}
 
     page_texts_by_no = {}
     for text_item in doc_result.document.texts:
@@ -626,6 +847,10 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dic
         elif "หน่วย:บาท" in joined_compact:
             page_contexts[p_no] = "หน่วย : บาท"
             page_million_flags[p_no] = False
+        if not page_anchors_map or p_no not in page_anchors_map:
+            doc_page_anchors = extract_page_project_anchors("\n".join(t_list))
+            if page_anchors_map is not None:
+                page_anchors_map[p_no] = doc_page_anchors
 
     chunk_iter = chunker.chunk(doc_result.document)
 
@@ -662,6 +887,8 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dic
         df = table_metadata["df"]
         has_million_modifier = table_metadata.get("has_million_modifier", False) or page_million_flags.get(page_num, False)
         real_page_num = page_map.get(page_num, base_page_num + (page_num - 1)) if page_map else (base_page_num + (page_num - 1))
+        page_anchors = (page_anchors_map or {}).get(real_page_num) or (page_anchors_map or {}).get(page_num) or []
+        update_anchor_state_and_enrich(page_anchors, shared_hierarchy_state)
 
         for index, row in df.iterrows():
             row_data = row.to_dict()
@@ -682,6 +909,9 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dic
 
             semantic_string = " | ".join(row_items)
             semantic_string = thai_normalize(semantic_string)
+            semantic_string, expanded_name, _ = update_anchor_state_and_enrich(
+                None, shared_hierarchy_state, semantic_string=semantic_string, row_dict=row_data
+            )
 
             if page_num in page_contexts:
                 semantic_string += f" | บริบทหน้า: {page_contexts[page_num]}"
@@ -695,7 +925,8 @@ def extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map: dic
                 "bounding_box": bbox,
                 "is_table": True,
                 "has_million_modifier": has_million_modifier,
-                "row_data": row_data
+                "row_data": row_data,
+                "anchor_full_name": expanded_name,
             })
 
     return extracted_data
@@ -717,10 +948,21 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
         reader = PdfReader(file_path)
         writer = PdfWriter()
         page_map = {}
+        page_anchors_map = {}
         local_idx = 1
+
+        if shared_hierarchy_state is None:
+            if not hasattr(converter, "last_hierarchy_values"):
+                converter.last_hierarchy_values = {"num_cols": 0, "cols": {}}
+            shared_hierarchy_state = converter.last_hierarchy_values
 
         for i in range(start_page - 1, end_page):
             raw_page_text = reader.pages[i].extract_text() or ""
+            # Harvest anchor headers even from MTEF/header pages so truncated summary titles can be resolved
+            page_anchors = extract_page_project_anchors(raw_page_text)
+            if page_anchors:
+                page_anchors_map[i + 1] = page_anchors
+                update_anchor_state_and_enrich(page_anchors, shared_hierarchy_state)
             if should_process_pdf_page(raw_page_text):
                 writer.add_page(reader.pages[i])
                 page_map[local_idx] = i + 1
@@ -737,11 +979,6 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
             writer.write(temp_pdf)
 
         doc_result = converter.convert(temp_path)
-
-        if shared_hierarchy_state is None:
-            if not hasattr(converter, "last_hierarchy_values"):
-                converter.last_hierarchy_values = {"num_cols": 0, "cols": {}}
-            shared_hierarchy_state = converter.last_hierarchy_values
 
         raw_tables_map = {}
         for table in doc_result.document.tables:
@@ -766,7 +1003,16 @@ def extract_tables_from_batch(converter: DocumentConverter, file_path: str, star
                     "has_million_modifier": has_million_modifier
                 }
 
-        extracted_data = extract_chunks_from_docling_result(doc_result, raw_tables_map, page_map=page_map, base_page_num=start_page, model_name=model_name, is_openai=is_openai)
+        extracted_data = extract_chunks_from_docling_result(
+            doc_result,
+            raw_tables_map,
+            page_map=page_map,
+            base_page_num=start_page,
+            model_name=model_name,
+            is_openai=is_openai,
+            shared_hierarchy_state=shared_hierarchy_state,
+            page_anchors_map=page_anchors_map,
+        )
 
     finally:
         if os.path.exists(temp_path):
@@ -803,9 +1049,17 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
         reader = PdfReader(file_path)
         writer = PdfWriter()
         page_map = {}
+        page_anchors_map = {}
+        if shared_hierarchy_state is None:
+            shared_hierarchy_state = {"num_cols": 0, "cols": {}}
+
         local_idx = 0
         for i in range(start_page - 1, min(end_page, len(reader.pages))):
             raw_page_text = reader.pages[i].extract_text() or ""
+            page_anchors = extract_page_project_anchors(raw_page_text)
+            if page_anchors:
+                page_anchors_map[i + 1] = page_anchors
+                update_anchor_state_and_enrich(page_anchors, shared_hierarchy_state)
             if should_process_pdf_page(raw_page_text):
                 writer.add_page(reader.pages[i])
                 page_map[local_idx] = i + 1
@@ -843,12 +1097,11 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
         if not documents:
             return [], []
 
-        if shared_hierarchy_state is None:
-            shared_hierarchy_state = {"num_cols": 0, "cols": {}}
-
         for doc_idx, doc in enumerate(documents):
             text = doc.text
             page_num = page_map.get(doc_idx, start_page + doc_idx)
+            page_anchors = page_anchors_map.get(page_num) or extract_page_project_anchors(text)
+            update_anchor_state_and_enrich(page_anchors, shared_hierarchy_state)
 
             table_pattern = r'(\|.*?\|\n\|[-| :]+\|\n(?:\|.*?\|\n)+)'
             tables = re.findall(table_pattern, text)
@@ -915,6 +1168,9 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
 
                         semantic_string = " | ".join(row_items)
                         semantic_string = thai_normalize(semantic_string)
+                        semantic_string, expanded_name, _ = update_anchor_state_and_enrich(
+                            None, shared_hierarchy_state, semantic_string=semantic_string, row_dict=row_dict
+                        )
                         found_numbers = re.findall(r'\b\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:[eE][+-]?\d+)?\b', semantic_string)
 
                         extracted_data.append({
@@ -924,7 +1180,8 @@ def extract_with_llamaparse(file_path: str, start_page: int, end_page: int, shar
                             "bounding_box": None,
                             "is_table": True,
                             "has_million_modifier": has_million_modifier,
-                            "row_data": row_dict
+                            "row_data": row_dict,
+                            "anchor_full_name": expanded_name,
                         })
                 except Exception as e:
                     print(f"Failed to parse a LlamaParse table: {e}")
@@ -1419,6 +1676,9 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
                     budget_val = re.sub(r'(?:ล้านบาท|บาท|\*)', '', val).strip()
                 elif val in ("บาท", "ล้านบาท"):
                     explicit_cell_unit = "million_baht" if val == "ล้านบาท" else "baht"
+                elif re.match(r'^\d+\s*(?:แห่ง|คัน|ชุด|โครงการ|คน|เล่ม|ฉบับ|ราย|หลัง|เครื่อง|ระบบ|แปลง|จุด|ตัว|กล่อง|ชิ้น|อัตรา|งาน)$', val):
+                    # Pure quantity/unit cells must never be extracted as project titles or hierarchy levels
+                    continue
                 else:
                     text_cells.append(val)
 
@@ -1445,15 +1705,27 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
                 hierarchy_path = [dept_tag or department or "General Plan"]
                 project_name = text_cells[0]
             elif len(text_cells) > 1:
-                hierarchy_path = text_cells[:-1]
+                # If first cell is a numbered item or specification (e.g. (1) ค่าก่อสร้าง... or 2.1.1.3 ครุภัณฑ์...)
+                # and last cell is location/sub-unit, ensure project_name uses the substantive description
+                desc_candidates = [tc for tc in text_cells if not re.match(r'^\(\s*\d+\s*\)$', tc) and len(tc) >= 3]
+                if desc_candidates:
+                    project_name = desc_candidates[-1] if len(desc_candidates[-1]) >= 8 else desc_candidates[0]
+                    hierarchy_path = [tc for tc in text_cells if tc != project_name]
+                else:
+                    hierarchy_path = text_cells[:-1]
+                    project_name = text_cells[-1]
                 if dept_tag and (not hierarchy_path or dept_tag not in hierarchy_path[0]):
                     hierarchy_path = [dept_tag] + hierarchy_path
-                project_name = text_cells[-1]
             else:
                 hierarchy_path = [dept_tag or department or "Unknown"]
                 project_name = "Unknown Project"
 
-            strategic_plan = hierarchy_path[1] if (dept_tag and len(hierarchy_path) > 1) else (hierarchy_path[0] if hierarchy_path else "Unknown")
+            if item.get("anchor_full_name") and re.match(r'^[- ]*(?:โครงการ|ผลผลิต)', project_name.strip()):
+                project_name = item["anchor_full_name"]
+
+            raw_dept = hierarchy_path[0] if hierarchy_path else (dept_tag or department or "Unknown")
+            clean_dept = re.sub(r'^\(\s*\d+\s*\)\s*', '', raw_dept).strip()
+            strategic_plan = clean_dept if clean_dept and clean_dept not in ("Unknown", "General Plan") else (dept_tag or department or "Unknown")
             hierarchy_breadcrumb = " | ".join(hierarchy_path)
 
             is_summary_row = False
@@ -1519,10 +1791,32 @@ def validate_and_route_item(item, db, doc_id, global_page, budget_year, departme
                 direct_child_keywords = ["เด็ก", "เยาวชน", "นักเรียน", "ทารก", "ปฐมวัย", "กุมาร", "แม่และเด็ก"]
                 has_direct_kw = any(k in thai_text for k in direct_child_keywords)
 
-                if best_sim >= 0.52 or best_kw_hit or has_direct_kw:
+                # 1. Target Demographics Exclusion: Elderly / Adults without children
+                elderly_keywords = ["ผู้สูงอายุ", "คนชรา", "สูงอายุ"]
+                is_elderly = any(k in thai_text for k in elderly_keywords) and not has_direct_kw
+
+                if is_elderly:
+                    pf4c_pillar = "Non-Child"
+                    relevance_tier = "Unrelated"
+                    child_weight = 0.0
+                elif best_sim >= 0.52 or best_kw_hit or has_direct_kw:
                     pf4c_pillar = best_pillar
                     relevance_tier = active_cats[pf4c_pillar][0]
                     child_weight = float(active_cats[pf4c_pillar][1])
+
+                    # 2. Capital Outlays & Durables Rule:
+                    # Physical infrastructure, construction, vehicles, and durable equipment are NOT 100% Direct child transfers.
+                    # In PF4C methodology, if they serve child institutions (shelters, homes), they are categorized as Indirect (20%-30%).
+                    capital_overhead_kws = [
+                        "ก่อสร้างอาคาร", "สิ่งก่อสร้างประกอบ", "สิ่งปลูกสร้าง", "อาคารที่ทำการ",
+                        "ครุภัณฑ์", "รถโดยสาร", "ยานพาหนะ", "อุปกรณ์เครือข่าย", "รถยนต์", "รถบรรทุก"
+                    ]
+                    is_capital_or_overhead = any(k in thai_text for k in capital_overhead_kws)
+                    if is_capital_or_overhead and relevance_tier == "Direct":
+                        relevance_tier = "Indirect"
+                        child_weight = 0.20
+                        if pf4c_pillar in ("Early Childhood Development", "Education"):
+                            pf4c_pillar = "Child Protection" if ("บ้านพักเด็ก" in thai_text or "สถานสงเคราะห์" in thai_text) else "Social Welfare & Community Support"
 
                     # Check for Multi-Label Secondary Category (must pass strict threshold or keyword match)
                     if len(scored_pillars) > 1:
